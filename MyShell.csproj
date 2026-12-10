@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>ETool</AssemblyName>
+    <RootNamespace>MyShell</RootNamespace>
+    <Product>ETool</Product>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <ApplicationIcon>Assets/ETool.ico</ApplicationIcon>
+    <OutputPath>$(BaseIntermediateOutputPath)build\$(Configuration)\</OutputPath>
+    <PublishDir>$(MSBuildProjectDirectory)\bin\Publish\</PublishDir>
+    <RuntimeIdentifier Condition="'$(IsPublishing)' == 'true' And '$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
+    <PublishSelfContained>true</PublishSelfContained>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="FluentFTP" Version="55.1.0" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <PackageReference Include="SSH.NET" Version="2026.0.1" />
+    <PackageReference Include="System.IO.Ports" Version="11.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets/ETool.ico;Assets/SerialBlueprint.png;Assets/GraphiteGrid.png" />
+    <None Update="Assets/ETool.ico" Link="ETool.ico" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Terminal/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="node_modules/@xterm/xterm/lib/xterm.js" Link="Terminal/vendor/xterm.js" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="node_modules/@xterm/xterm/css/xterm.css" Link="Terminal/vendor/xterm.css" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="node_modules/@xterm/xterm/LICENSE" Link="Terminal/vendor/xterm-LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="node_modules/@xterm/addon-fit/lib/addon-fit.js" Link="Terminal/vendor/addon-fit.js" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="node_modules/@xterm/addon-fit/LICENSE" Link="Terminal/vendor/addon-fit-LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="node_modules/@xterm/addon-search/lib/addon-search.js" Link="Terminal/vendor/addon-search.js" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="node_modules/@xterm/addon-search/LICENSE" Link="Terminal/vendor/addon-search-LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="CheckTerminalAssets" BeforeTargets="PrepareForBuild" Condition="!Exists('node_modules/@xterm/xterm/lib/xterm.js') Or !Exists('node_modules/@xterm/addon-fit/lib/addon-fit.js') Or !Exists('node_modules/@xterm/addon-search/lib/addon-search.js')">
+    <Error Text="Run npm ci before building ETool." />
+  </Target>
+</Project>

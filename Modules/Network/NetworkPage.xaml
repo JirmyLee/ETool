@@ -1,0 +1,404 @@
+<UserControl x:Class="MyShell.Modules.Network.NetworkPage" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="{DynamicResource NetworkSurface}" Foreground="#EAE7E1">
+    <UserControl.Resources>
+        <ResourceDictionary>
+        <ResourceDictionary.MergedDictionaries>
+            <ResourceDictionary Source="../../Theme/Graphite.xaml"/>
+        </ResourceDictionary.MergedDictionaries>
+        <Style TargetType="Button" BasedOn="{StaticResource GraphiteButton}">
+            <Setter Property="Margin" Value="0"/>
+        </Style>
+        <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="{StaticResource GraphiteSelected}"/>
+            <Setter Property="BorderBrush" Value="#80603A"/>
+            <Setter Property="Foreground" Value="#FFE3B4"/>
+        </Style>
+        <Style x:Key="ScrollPage" TargetType="RepeatButton">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="10"/>
+            <Setter Property="Background" Value="#1B1D1F"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Border Background="{TemplateBinding Background}" Padding="2,0">
+                            <Track x:Name="PART_Track" Orientation="{TemplateBinding Orientation}" IsDirectionReversed="True">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Style="{StaticResource ScrollPage}" Command="ScrollBar.PageUpCommand"/>
+                                </Track.DecreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb MinHeight="18">
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Border x:Name="Grip" Background="#555554" CornerRadius="3"/>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Background" Value="#8F826C"/></Trigger>
+                                                    <Trigger Property="IsDragging" Value="True"><Setter TargetName="Grip" Property="Background" Value="{StaticResource PaneAccent}"/></Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Style="{StaticResource ScrollPage}" Command="ScrollBar.PageDownCommand"/>
+                                </Track.IncreaseRepeatButton>
+                            </Track>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Background" Value="{StaticResource GraphiteField}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource PanelLine}"/>
+            <Setter Property="CaretBrush" Value="{StaticResource GraphiteText}"/>
+            <Setter Property="Padding" Value="5,2"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="SelectionBrush" Value="{StaticResource PaneAccent}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Field" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}" CornerRadius="3">
+                            <ScrollViewer x:Name="PART_ContentHost" Focusable="False"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Field" Property="BorderBrush" Value="{StaticResource PaneAccent}"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="{StaticResource GraphiteMuted}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Fields" TargetType="WrapPanel">
+            <Setter Property="Margin" Value="0,2"/>
+        </Style>
+        <Style x:Key="SectionTitle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource PaneAccent}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Margin" Value="0,2,0,6"/>
+            <Setter Property="AutomationProperties.HeadingLevel" Value="Level2"/>
+        </Style>
+        <Style TargetType="ComboBoxItem">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Padding" Value="6,3"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="ItemSurface" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsSelected" Value="True"><Setter TargetName="ItemSurface" Property="Background" Value="{StaticResource GraphiteSelected}"/></Trigger>
+                            <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="ItemSurface" Property="Background" Value="{StaticResource GraphiteHover}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="ComboBox">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Background" Value="{StaticResource GraphiteField}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource PanelLine}"/>
+            <Setter Property="MinHeight" Value="24"/>
+            <Setter Property="MaxDropDownHeight" Value="240"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <Border x:Name="Field" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="1" CornerRadius="3"/>
+                            <ToggleButton x:Name="Expander" Focusable="False" ClickMode="Press"
+                                          IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border Background="Transparent" Padding="0,0,7,0">
+                                            <Path Data="M 0,0 L 3.5,3.5 L 7,0" Stroke="{StaticResource GraphiteText}" StrokeThickness="1.2"
+                                                  HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                        </Border>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter x:Name="SelectedContent" IsHitTestVisible="False" Margin="6,0,23,0"
+                                              Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}" VerticalAlignment="Center"/>
+                            <TextBox x:Name="PART_EditableTextBox" Visibility="Collapsed" Margin="1,1,21,1"
+                                     Background="Transparent" BorderThickness="0" Foreground="{TemplateBinding Foreground}"
+                                     IsReadOnly="{TemplateBinding IsReadOnly}"/>
+                            <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True"
+                                   IsOpen="{TemplateBinding IsDropDownOpen}" Focusable="False">
+                                <Border Background="{StaticResource GraphiteField}" BorderBrush="{StaticResource PanelLine}" BorderThickness="1"
+                                        MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                                    <ScrollViewer CanContentScroll="True" VerticalScrollBarVisibility="Auto">
+                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEditable" Value="True">
+                                <Setter TargetName="SelectedContent" Property="Visibility" Value="Collapsed"/>
+                                <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Field" Property="BorderBrush" Value="{StaticResource PaneAccent}"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="{StaticResource GraphiteMuted}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SettingRow" TargetType="DockPanel">
+            <Setter Property="Margin" Value="0,1,0,2"/>
+        </Style>
+        <Style TargetType="Label">
+            <Setter Property="Foreground" Value="{StaticResource GraphiteMuted}"/>
+            <Setter Property="Padding" Value="0,0,6,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style TargetType="CheckBox">
+            <Setter Property="Foreground" Value="{StaticResource GraphiteText}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0,3,12,3"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <StackPanel Orientation="Horizontal" Background="Transparent">
+                            <Border x:Name="Box" Width="14" Height="14" Background="{StaticResource GraphiteField}"
+                                    BorderBrush="#666665" BorderThickness="1" CornerRadius="2" Margin="0,0,6,0">
+                                <Path x:Name="Tick" Data="M 2,6 L 5,9 10,3" Stroke="#191611" StrokeThickness="1.5" Visibility="Collapsed"/>
+                            </Border>
+                            <ContentPresenter RecognizesAccessKey="True" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{StaticResource PaneAccent}"/>
+                                <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource PaneAccent}"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#FFF0D3"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".5"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        </ResourceDictionary>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="1*" MinWidth="168" MaxWidth="222"/>
+            <ColumnDefinition Width="1"/>
+            <ColumnDefinition Width="2.5*"/>
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <ScrollViewer Padding="10,6" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      Background="{DynamicResource NetworkSettingsSurface}" AutomationProperties.Name="串口和网络调试设置">
+            <StackPanel>
+                <TextBlock Text="连接设置" Style="{StaticResource SectionTitle}"/>
+                <DockPanel Style="{StaticResource SettingRow}">
+                    <Label Content="协议类型" Width="67" Target="{Binding ElementName=Protocol}"/>
+                    <ComboBox x:Name="Protocol" SelectionChanged="UpdateMode">
+                        <ComboBoxItem Content="TCP 客户端"/>
+                        <ComboBoxItem Content="TCP 服务端"/>
+                        <ComboBoxItem Content="UDP"/>
+                        <ComboBoxItem Content="串口"/>
+                    </ComboBox>
+                </DockPanel>
+                <StackPanel x:Name="SerialFields" Visibility="Collapsed">
+                    <DockPanel Style="{StaticResource SettingRow}">
+                        <Label Content="串口号" Width="67" Target="{Binding ElementName=SerialDevice}"/>
+                        <Button DockPanel.Dock="Right" Content="↻" Click="RefreshPorts" ToolTip="刷新串口"
+                                AutomationProperties.Name="刷新串口" Margin="4,0,0,0"/>
+                        <ComboBox x:Name="SerialDevice" IsEditable="True" DropDownOpened="RefreshPorts"/>
+                    </DockPanel>
+                    <DockPanel Style="{StaticResource SettingRow}">
+                        <Label Content="波特率" Width="67" Target="{Binding ElementName=SerialBaud}"/>
+                        <ComboBox x:Name="SerialBaud" IsEditable="True" IsTextSearchEnabled="False"
+                                  ToolTip="选择预设或输入自定义波特率（bps）"/>
+                    </DockPanel>
+                    <DockPanel Style="{StaticResource SettingRow}">
+                        <Label Content="数据位" Width="67" Target="{Binding ElementName=SerialDataBits}"/>
+                        <ComboBox x:Name="SerialDataBits"/>
+                    </DockPanel>
+                    <DockPanel Style="{StaticResource SettingRow}">
+                        <Label Content="停止位" Width="67" Target="{Binding ElementName=SerialStopBits}"/>
+                        <ComboBox x:Name="SerialStopBits"/>
+                    </DockPanel>
+                    <DockPanel Style="{StaticResource SettingRow}">
+                        <Label Content="校验位" Width="67" Target="{Binding ElementName=SerialParity}"/>
+                        <ComboBox x:Name="SerialParity"/>
+                    </DockPanel>
+                    <DockPanel Style="{StaticResource SettingRow}">
+                        <Label Content="流控制" Width="67" Target="{Binding ElementName=SerialFlow}"/>
+                        <ComboBox x:Name="SerialFlow" SelectionChanged="SelectSerialFlow"/>
+                    </DockPanel>
+                    <WrapPanel>
+                        <CheckBox x:Name="SerialDtr" Content="DTR"/>
+                        <CheckBox x:Name="SerialRts" Content="RTS"/>
+                    </WrapPanel>
+                </StackPanel>
+                <StackPanel x:Name="LocalFields" Visibility="Collapsed">
+                    <DockPanel Style="{StaticResource SettingRow}">
+                        <Label Content="本地地址" Width="67" Target="{Binding ElementName=LocalAddress}"/>
+                        <TextBox x:Name="LocalAddress" Text="127.0.0.1" ToolTip="输入本地 IP，0.0.0.0 监听所有 IPv4 接口"/>
+                    </DockPanel>
+                    <DockPanel Style="{StaticResource SettingRow}">
+                        <Label Content="本地端口" Width="67" Target="{Binding ElementName=LocalPort}"/>
+                        <TextBox x:Name="LocalPort" Text="0" ToolTip="本地端口，0 表示自动分配"/>
+                    </DockPanel>
+                </StackPanel>
+                <StackPanel x:Name="TargetFields">
+                    <DockPanel Style="{StaticResource SettingRow}">
+                        <Label Content="目标地址" Width="67" Target="{Binding ElementName=TargetHost}"/>
+                        <TextBox x:Name="TargetHost" Text="127.0.0.1"/>
+                    </DockPanel>
+                    <DockPanel Style="{StaticResource SettingRow}">
+                        <Label Content="目标端口" Width="67" Target="{Binding ElementName=TargetPort}"/>
+                        <TextBox x:Name="TargetPort" Text="9000"/>
+                    </DockPanel>
+                </StackPanel>
+                <Button x:Name="ConnectionButton" Content="连接" Click="ToggleConnection"
+                        Margin="0,3,0,0" Style="{StaticResource PrimaryButton}"/>
+
+                <Border BorderBrush="{StaticResource PanelLine}" BorderThickness="0,1,0,0" Margin="0,7,0,5"/>
+                <TextBlock Text="接收设置" Style="{StaticResource SectionTitle}"/>
+                <DockPanel Style="{StaticResource SettingRow}">
+                    <Label Content="显示格式" Width="67" Target="{Binding ElementName=ReceiveFormat}"/>
+                    <ComboBox x:Name="ReceiveFormat" SelectedIndex="0" SelectionChanged="UpdateDisplay">
+                        <ComboBoxItem Content="ASCII"/>
+                        <ComboBoxItem Content="HEX"/>
+                    </ComboBox>
+                </DockPanel>
+                <CheckBox x:Name="Timestamp" Content="显示时间戳" IsChecked="True" Checked="UpdateDisplay" Unchecked="UpdateDisplay"/>
+                <CheckBox x:Name="Follow" Content="自动滚屏" IsChecked="True"/>
+                <DockPanel Style="{StaticResource SettingRow}">
+                    <Label Content="日志分卷" Width="67" Target="{Binding ElementName=LogRotation}"/>
+                    <ComboBox x:Name="LogRotation" SelectedIndex="0">
+                        <ComboBoxItem Content="按小时"/>
+                        <ComboBoxItem Content="按天"/>
+                        <ComboBoxItem Content="单文件"/>
+                    </ComboBox>
+                </DockPanel>
+                <Button x:Name="CaptureButton" Content="保存接收数据…" Click="ToggleReceiveLog" Margin="0,1,0,0"/>
+                <TextBlock x:Name="CaptureStatus" Foreground="{StaticResource PaneAccent}" TextWrapping="Wrap" Margin="0,4,0,0">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Style.Triggers>
+                                <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+
+                <Border BorderBrush="{StaticResource PanelLine}" BorderThickness="0,1,0,0" Margin="0,6,0,5"/>
+                <TextBlock Text="发送设置" Style="{StaticResource SectionTitle}"/>
+                <DockPanel Style="{StaticResource SettingRow}">
+                    <Label Content="发送格式" Width="67" Target="{Binding ElementName=SendFormat}"/>
+                    <ComboBox x:Name="SendFormat" SelectedIndex="0">
+                        <ComboBoxItem Content="ASCII"/>
+                        <ComboBoxItem Content="HEX"/>
+                        <ComboBoxItem Content="UTF-8"/>
+                    </ComboBox>
+                </DockPanel>
+                <CheckBox x:Name="Newline" Content="追加 CRLF"/>
+                <DockPanel Style="{StaticResource SettingRow}">
+                    <Label Content="发送间隔" Width="67" Target="{Binding ElementName=Interval}"/>
+                    <TextBlock DockPanel.Dock="Right" Text="ms" VerticalAlignment="Center" Margin="5,0,0,0"/>
+                    <TextBox x:Name="Interval" Text="1000"/>
+                </DockPanel>
+                <Button x:Name="AutoButton" Content="自动发送" Click="ToggleAuto" IsEnabled="False" Margin="0,1,0,0"/>
+            </StackPanel>
+        </ScrollViewer>
+        <Border Grid.Column="1" Background="{StaticResource PanelLine}"/>
+
+        <Grid Grid.Column="2" Margin="12,8,12,8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="4*" MinHeight="36"/>
+                <RowDefinition Height="6"/>
+                <RowDefinition Height="1.5*" MinHeight="80"/>
+            </Grid.RowDefinitions>
+            <DockPanel Margin="0,0,0,4">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Content="清空" Click="ClearLog"/>
+                    <Button Content="导出记录" Click="ExportLog"/>
+                </StackPanel>
+                <TextBlock Text="数据日志" Style="{StaticResource SectionTitle}" VerticalAlignment="Center" Margin="0"/>
+            </DockPanel>
+            <ListBox x:Name="Log" Grid.Row="1" Background="{DynamicResource NetworkLogSurface}" BorderBrush="{StaticResource PanelLine}"
+                     Foreground="{StaticResource GraphiteText}" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.VirtualizationMode="Recycling"
+                     AutomationProperties.Name="网络收发记录">
+                <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem">
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ListBoxItem">
+                                    <Border x:Name="Row" Background="Transparent" BorderThickness="2,0,0,0">
+                                        <ContentPresenter/>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="{StaticResource GraphiteHover}"/></Trigger>
+                                        <Trigger Property="IsSelected" Value="True">
+                                            <Setter TargetName="Row" Property="Background" Value="{StaticResource GraphiteSelected}"/>
+                                            <Setter TargetName="Row" Property="BorderBrush" Value="{StaticResource PaneAccent}"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate>
+                    <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" Padding="6,2"/></DataTemplate>
+                </ListBox.ItemTemplate>
+                <ListBox.InputBindings><KeyBinding Key="C" Modifiers="Control" Command="ApplicationCommands.Copy"/></ListBox.InputBindings>
+                <ListBox.CommandBindings><CommandBinding Command="ApplicationCommands.Copy" Executed="CopyLog"/></ListBox.CommandBindings>
+            </ListBox>
+            <GridSplitter Grid.Row="2" Height="6" HorizontalAlignment="Stretch" Background="#202223"
+                          ResizeBehavior="PreviousAndNext" AutomationProperties.Name="调整接收区与发送区高度"/>
+            <DockPanel Grid.Row="3">
+                <WrapPanel DockPanel.Dock="Top" Style="{StaticResource Fields}">
+                    <TextBlock Text="数据发送" Style="{StaticResource SectionTitle}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <StackPanel x:Name="PeerFields" Orientation="Horizontal" Visibility="Collapsed" Margin="0,0,0,2">
+                        <Label Content="客户端" Target="{Binding ElementName=PeerSelector}"/>
+                        <ComboBox x:Name="PeerSelector" Width="145" SelectionChanged="PeerSelected"/>
+                    </StackPanel>
+                </WrapPanel>
+                <Button x:Name="SendButton" DockPanel.Dock="Right" Content="发送" MinWidth="56"
+                        Margin="6,0,0,0" Click="Send" Style="{StaticResource PrimaryButton}" IsEnabled="False" ToolTip="发送（Ctrl+Enter）"/>
+                <TextBox x:Name="SendInput" AcceptsReturn="True" TextWrapping="Wrap"
+                         VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" FontFamily="Consolas, Microsoft YaHei UI"
+                         Padding="8,5" AutomationProperties.Name="发送数据" PreviewKeyDown="SendShortcut"/>
+            </DockPanel>
+        </Grid>
+
+        <Border Grid.Row="1" Grid.ColumnSpan="3" BorderBrush="{StaticResource PanelLine}" Background="{DynamicResource NetworkSettingsSurface}" BorderThickness="0,1,0,0" Padding="10,4">
+            <DockPanel>
+                <Button x:Name="ResetCountsButton" DockPanel.Dock="Right" Content="复位计数"
+                        Click="ResetCounts" ToolTip="将接收和发送字节数归零" Margin="6,0,0,0"/>
+                <TextBlock x:Name="Counts" DockPanel.Dock="Left" Foreground="{StaticResource PaneAccent}"
+                           VerticalAlignment="Center" Margin="0,0,12,0"/>
+                <TextBlock x:Name="ConnectionStatus" Foreground="{StaticResource GraphiteMuted}" TextTrimming="CharacterEllipsis"
+                           VerticalAlignment="Center"/>
+            </DockPanel>
+        </Border>
+    </Grid>
+</UserControl>

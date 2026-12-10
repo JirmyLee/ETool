@@ -1,0 +1,112 @@
+@font-face {
+    font-family: "MyShell Mono";
+    src: url("fonts/DejaVuSansMono.ttf") format("truetype");
+    font-style: normal;
+    font-weight: 400;
+}
+html, body { height: 100%; margin: 0; overflow: hidden; background: #000; }
+body { display: flex; flex-direction: column; }
+#workspace-backdrop {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-repeat: no-repeat;
+}
+#terminal { position: relative; box-sizing: border-box; flex: 1; min-height: 0; padding: 6px 8px; }
+/* Soften plain-text strokes without changing the terminal's cell dimensions. */
+#terminal .xterm-rows > div > span:not([class], [style*="color:"]) {
+    -webkit-text-stroke: 0.25px rgb(0 0 0 / 70%);
+}
+#terminal .xterm-viewport { overflow: hidden; }
+#terminal .xterm-scrollable-element > .scrollbar.vertical.visible { background-color: #29475850; }
+#terminal .xterm-scrollable-element > .scrollbar.vertical > .slider { border-radius: 2px; }
+body.with-backdrop #terminal :is(.xterm-viewport, .xterm-scrollable-element) {
+    background-color: transparent !important;
+}
+#terminal.search-selection .xterm .xterm-selection div { background-color: #ffd65c !important; }
+#terminal-search:not([hidden]) {
+    position: relative;
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+    padding: 5px 10px;
+    background: #121b22;
+    border-bottom: 1px solid #2b3b42;
+    color: #e5eaf0;
+    font: 13px "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+#terminal-search :is(input, button) {
+    box-sizing: border-box;
+    height: 28px;
+    border-radius: 4px;
+    border: 1px solid #3a444e;
+    color: inherit;
+    font: inherit;
+}
+#terminal-search input { width: 240px; min-width: 0; padding: 3px 8px; background: #080d11; }
+#terminal-search button { width: 28px; flex: none; background: #282f36; }
+#terminal-search button:hover { background: #36434c; }
+#terminal-search :is(input, button):focus-visible { outline: 1px solid #82d6bc; outline-offset: 1px; }
+#search-result { min-width: 72px; text-align: center; color: #ffd65c; }
+#terminal-menu {
+    position: fixed;
+    z-index: 10;
+    width: 204px;
+    box-sizing: border-box;
+    padding: 4px;
+    background: #20262d;
+    color: #e5eaf0;
+    border: 1px solid #3a444e;
+    border-radius: 7px;
+    box-shadow: 0 8px 28px #0008;
+    font: 13px "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+#terminal-menu button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    padding: 7px 9px;
+    border: 0;
+    border-radius: 4px;
+    color: inherit;
+    background: transparent;
+    font: inherit;
+    text-align: left;
+}
+#terminal-menu button:not(:disabled):is(:hover, :focus-visible) { background: #343f4b; outline: none; }
+#terminal-menu button:disabled { opacity: .44; }
+#terminal-menu kbd { color: #a1aebc; font: 11px "Cascadia Mono", Consolas, monospace; }
+#highlight-editor {
+    max-width: calc(100% - 28px);
+    max-height: calc(100% - 22px);
+    box-sizing: border-box;
+    padding: 14px;
+    background: #20262b;
+    color: #e5eaf0;
+    border: 1px solid #46515c;
+    border-radius: 5px;
+    font: 12px "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+#highlight-editor::backdrop { background: #0007; }
+#highlight-editor h2 { margin: 0 0 10px; font-size: 14px; font-weight: 600; }
+#highlight-editor button, #highlight-editor input {
+    min-width: 0;
+    border: 1px solid #46515c;
+    border-radius: 3px;
+    background: #15191d;
+    color: inherit;
+    font: inherit;
+}
+#highlight-editor button { padding: 4px 8px; }
+#highlight-editor button:hover { background: #36434f; }
+#highlight-rows > div, .highlight-actions { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+#highlight-rows > div { margin-bottom: 7px; }
+#highlight-rows input[type="text"] { flex: 1 1 130px; padding: 4px 6px; }
+#highlight-rows label { display: inline-flex; align-items: center; white-space: nowrap; }
+#highlight-rows input[type="color"] { width: 29px; height: 24px; padding: 1px; }
+.highlight-actions { justify-content: flex-end; margin-top: 8px; }
+#highlight-error { color: #ffadb0; }

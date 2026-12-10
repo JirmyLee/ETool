@@ -1,0 +1,533 @@
+<Window x:Class="MyShell.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        Title="ETool" Icon="Assets/ETool.ico" Width="1280" Height="800" MinWidth="820" MinHeight="480"
+        Background="Transparent" Foreground="#E0E8E9" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="12" UseLayoutRounding="True"
+        WindowStartupLocation="CenterScreen" WindowStyle="None" TextOptions.TextFormattingMode="Display">
+    <shell:WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="38" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="11" UseAeroCaptionButtons="False"/>
+    </shell:WindowChrome.WindowChrome>
+    <Window.Resources>
+        <ResourceDictionary>
+        <ResourceDictionary.MergedDictionaries>
+            <ResourceDictionary Source="Theme/Graphite.xaml"/>
+            <ResourceDictionary>
+                <SolidColorBrush x:Key="TitleSurface" Color="#F3151718"/>
+                <SolidColorBrush x:Key="ToolbarSurface" Color="#F51A1D20"/>
+                <SolidColorBrush x:Key="QuickSessionsSurface" Color="#ED161819"/>
+                <SolidColorBrush x:Key="PaneHeader" Color="#D81A1D20"/>
+                <SolidColorBrush x:Key="WindowStatusSurface" Color="#F21A1C1E"/>
+                <SolidColorBrush x:Key="SavedSessionsSurface" Color="#1A1C1E"/>
+                <SolidColorBrush x:Key="NetworkSurface" Color="#151617"/>
+                <SolidColorBrush x:Key="NetworkSettingsSurface" Color="#1A1C1E"/>
+                <SolidColorBrush x:Key="NetworkLogSurface" Color="#121314"/>
+                <SolidColorBrush x:Key="TransferSurface" Color="#0C151E"/>
+                <ImageBrush x:Key="HomeSurface" ImageSource="/ETool;component/Assets/GraphiteGrid.png"
+                            TileMode="Tile" Viewport="0,0,100,100" ViewportUnits="Absolute"/>
+                <Visibility x:Key="HomeIllustrationVisibility">Visible</Visibility>
+            </ResourceDictionary>
+        </ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary x:Key="WallpaperSurfaces">
+            <SolidColorBrush x:Key="TitleSurface" Color="#68151718"/>
+            <SolidColorBrush x:Key="ToolbarSurface" Color="#681A1D20"/>
+            <SolidColorBrush x:Key="QuickSessionsSurface" Color="#60161819"/>
+            <SolidColorBrush x:Key="PaneHeader" Color="#601A1D20"/>
+            <SolidColorBrush x:Key="WindowStatusSurface" Color="#681A1C1E"/>
+            <SolidColorBrush x:Key="SavedSessionsSurface" Color="#781A1C1E"/>
+            <SolidColorBrush x:Key="NetworkSurface" Color="Transparent"/>
+            <SolidColorBrush x:Key="NetworkSettingsSurface" Color="#801A1C1E"/>
+            <SolidColorBrush x:Key="NetworkLogSurface" Color="#80121314"/>
+            <SolidColorBrush x:Key="TransferSurface" Color="#68151B20"/>
+            <SolidColorBrush x:Key="HomeSurface" Color="Transparent"/>
+            <Visibility x:Key="HomeIllustrationVisibility">Collapsed</Visibility>
+        </ResourceDictionary>
+        <LinearGradientBrush x:Key="WorkspaceTint" StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#202122" Offset="0"/>
+            <GradientStop Color="#101112" Offset=".56"/>
+            <GradientStop Color="#161819" Offset="1"/>
+        </LinearGradientBrush>
+        <Style x:Key="PaneFrame" TargetType="Border">
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderBrush" Value="{StaticResource PanelLine}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="ClipToBounds" Value="True"/>
+        </Style>
+        <Style x:Key="PaneTabs" TargetType="TabControl">
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabControl">
+                        <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
+                                      CanContentScroll="False" PanningMode="HorizontalOnly">
+                            <StackPanel Orientation="Horizontal" IsItemsHost="True"/>
+                        </ScrollViewer>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="HasItems" Value="False"><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style TargetType="Button" BasedOn="{StaticResource GraphiteButton}"/>
+        <Style x:Key="ToolGlyph" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <ControlTemplate x:Key="DarkMenuItem" TargetType="MenuItem">
+            <Border x:Name="Surface" Background="Transparent" Padding="9,6" CornerRadius="3">
+                <DockPanel>
+                    <TextBlock x:Name="CheckMark" DockPanel.Dock="Left" Text="✓" Width="16"
+                               Foreground="{StaticResource PaneAccent}" Visibility="Collapsed"/>
+                    <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center"/>
+                </DockPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsHighlighted" Value="True">
+                    <Setter TargetName="Surface" Property="Background" Value="{StaticResource GraphiteHover}"/>
+                </Trigger>
+                <Trigger Property="IsChecked" Value="True">
+                    <Setter TargetName="CheckMark" Property="Visibility" Value="Visible"/>
+                </Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate>
+        <Style x:Key="ToolbarMenu" TargetType="MenuItem">
+            <Setter Property="Foreground" Value="#E5EAF0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Grid>
+                            <Border x:Name="ViewSurface" Padding="11,5" Background="Transparent" BorderBrush="#414447" BorderThickness="0,0,1,0" CornerRadius="4">
+                                <StackPanel Orientation="Horizontal">
+                                    <ContentPresenter ContentSource="Icon" Margin="0,0,9,0" VerticalAlignment="Center"/>
+                                    <ContentPresenter ContentSource="Header" RecognizesAccessKey="True"/>
+                                    <Path Data="M0,0 L4,4 8,0" Stroke="#B8BDC0" Margin="9,0,0,0" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Border>
+                            <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True"
+                                   IsOpen="{TemplateBinding IsSubmenuOpen}" Focusable="False">
+                                <Border Background="{StaticResource GraphiteSurface}" BorderBrush="{StaticResource PanelLine}" BorderThickness="1"
+                                        CornerRadius="4" Padding="3" MinWidth="140">
+                                    <ItemsPresenter/>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="ViewSurface" Property="Background" Value="{StaticResource GraphiteHover}"/></Trigger>
+                            <Trigger Property="IsSubmenuOpen" Value="True"><Setter TargetName="ViewSurface" Property="Background" Value="{StaticResource GraphiteHover}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="DarkMenuEntry" TargetType="MenuItem">
+            <Setter Property="Foreground" Value="#E5EAF0"/>
+            <Setter Property="Template" Value="{StaticResource DarkMenuItem}"/>
+        </Style>
+        <Style x:Key="DarkContextMenu" TargetType="ContextMenu">
+            <Setter Property="Background" Value="{StaticResource GraphiteSurface}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource PanelLine}"/>
+            <Setter Property="Foreground" Value="#EAF5FF"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContextMenu">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1" CornerRadius="4" Padding="3">
+                            <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="ListBoxItem">
+            <Setter Property="Padding" Value="10,8"/>
+            <Setter Property="Margin" Value="0,0,0,3"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="ItemSurface" CornerRadius="5" Padding="{TemplateBinding Padding}" Background="Transparent">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ItemSurface" Property="Background" Value="{StaticResource GraphiteSurface}"/></Trigger>
+                            <Trigger Property="IsSelected" Value="True"><Setter TargetName="ItemSurface" Property="Background" Value="{StaticResource GraphiteSelected}"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="ItemSurface" Property="BorderBrush" Value="{StaticResource PaneAccent}"/><Setter TargetName="ItemSurface" Property="BorderThickness" Value="1"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="TabItem">
+            <Setter Property="Foreground" Value="#ACB8C5"/>
+            <Setter Property="Padding" Value="9,1,4,1"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabItem">
+                        <Border x:Name="TabSurface" Background="Transparent" BorderBrush="Transparent" BorderThickness="0,0,0,2"
+                                Padding="{TemplateBinding Padding}" Margin="0,0,3,0" CornerRadius="6,6,0,0">
+                            <DockPanel VerticalAlignment="Center">
+                                <Ellipse x:Name="ConnectionLight" DockPanel.Dock="Left" Width="6" Height="6"
+                                         Margin="0,0,8,0" VerticalAlignment="Center" Fill="#F37881"
+                                         ToolTip="未连接" Visibility="Collapsed"/>
+                                <Button DockPanel.Dock="Right" Tag="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
+                                        Click="CloseTab" Background="Transparent" Margin="5,0,0,0"
+                                        Width="24" MinHeight="24" Padding="0" ToolTip="关闭此会话"
+                                        AutomationProperties.Name="关闭此会话">
+                                    <TextBlock Text="&#xE711;" Style="{StaticResource ToolGlyph}" FontSize="10" Foreground="#AFBAC6"/>
+                                </Button>
+                                <TextBlock Text="{Binding Header.Title, RelativeSource={RelativeSource TemplatedParent}}"
+                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" MaxWidth="210"/>
+                            </DockPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="TabSurface" Property="Background" Value="#604D3B21"/>
+                                <Setter TargetName="TabSurface" Property="BorderBrush" Value="#E0A84C"/>
+                                <Setter Property="Foreground" Value="#F0F4F7"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="TabSurface" Property="Background" Value="{StaticResource GraphiteHover}"/></Trigger>
+                            <DataTrigger Binding="{Binding Header.Connected, RelativeSource={RelativeSource Self}}" Value="False">
+                                <Setter TargetName="ConnectionLight" Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Header.Connected, RelativeSource={RelativeSource Self}}" Value="True">
+                                <Setter TargetName="ConnectionLight" Property="Visibility" Value="Visible"/>
+                                <Setter TargetName="ConnectionLight" Property="Fill" Value="#77F3AE"/>
+                                <Setter TargetName="ConnectionLight" Property="ToolTip" Value="已连接"/>
+                                <Setter TargetName="ConnectionLight" Property="Effect">
+                                    <Setter.Value><DropShadowEffect Color="#4BE994" ShadowDepth="0" BlurRadius="5" Opacity=".75"/></Setter.Value>
+                                </Setter>
+                            </DataTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Geometry x:Key="SshIcon">M3,4 H21 Q23,4 23,6 V18 Q23,20 21,20 H3 Q1,20 1,18 V6 Q1,4 3,4 Z M6,9 L9,12 6,15 M12,15 H17</Geometry>
+        <Geometry x:Key="SerialIcon">M3,5 H21 Q23,5 22.5,8 L20,17 Q19.7,19 17.8,19 H6.2 Q4.3,19 4,17 L1.5,8 Q1,5 3,5 Z M5,9 h1 M9,9 h1 M13,9 h1 M17,9 h1 M7,13 h1 M11,13 h1 M15,13 h1</Geometry>
+        <Style x:Key="SessionIcon" TargetType="Path">
+            <Setter Property="Stroke" Value="#F0EEE8"/>
+            <Setter Property="StrokeThickness" Value="1.4"/>
+            <Setter Property="StrokeLineJoin" Value="Round"/>
+            <Setter Property="Stretch" Value="Uniform"/>
+            <Setter Property="Width" Value="28"/>
+            <Setter Property="Height" Value="24"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="LaunchButton" TargetType="Button">
+            <Setter Property="Width" Value="176"/>
+            <Setter Property="Height" Value="58"/>
+            <Setter Property="Foreground" Value="#FAF7EF"/>
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid Background="Transparent">
+                            <Path x:Name="Plate" Data="M7,1 H168 L175,8 V49 L167,57 H7 L1,51 V7 Z">
+                                <Path.Fill>
+                                    <LinearGradientBrush StartPoint=".2,0" EndPoint=".75,1">
+                                        <GradientStop Color="#303132" Offset="0"/>
+                                        <GradientStop Color="#171818" Offset=".7"/>
+                                        <GradientStop Color="#34281A" Offset="1"/>
+                                    </LinearGradientBrush>
+                                </Path.Fill>
+                                <Path.Stroke>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                        <GradientStop Color="#A1A29B" Offset="0"/>
+                                        <GradientStop Color="#555655" Offset=".6"/>
+                                        <GradientStop Color="#FFAE31" Offset="1"/>
+                                    </LinearGradientBrush>
+                                </Path.Stroke>
+                            </Path>
+                            <Path Data="M151,57 H167 L175,49" Stroke="#FFAB23" StrokeThickness="2"/>
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Plate" Property="Fill" Value="#3E3326"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Plate" Property="Stroke" Value="#FFB849"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Plate" Property="Fill" Value="#534026"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <ControlTemplate x:Key="HomeWorkspace" TargetType="ContentControl">
+            <Grid ClipToBounds="True" Background="{DynamicResource HomeSurface}">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="5*"/><ColumnDefinition Width="40*"/><ColumnDefinition Width="55*"/></Grid.ColumnDefinitions>
+                <Image Grid.Column="2" Source="/ETool;component/Assets/SerialBlueprint.png"
+                       Visibility="{DynamicResource HomeIllustrationVisibility}"
+                       Stretch="Uniform" HorizontalAlignment="Right" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                <Viewbox Grid.Column="1" Margin="0,0,10,0" StretchDirection="DownOnly" HorizontalAlignment="Left" VerticalAlignment="Center">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,20">
+                            <Border DockPanel.Dock="Left" Background="#FFAB29" Width="3" Margin="0,2,12,2"/>
+                            <TextBlock Text="新建会话" FontSize="23" FontWeight="SemiBold" Foreground="#F4F3F0"/>
+                        </DockPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <Button Style="{StaticResource LaunchButton}" Click="NewSsh" AutomationProperties.Name="新建 SSH">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Style="{StaticResource SessionIcon}" Data="{StaticResource SshIcon}"/>
+                                    <TextBlock Text="新建 SSH" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource LaunchButton}" Margin="16,0,0,0" Click="NewSerial" AutomationProperties.Name="新建串口">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Style="{StaticResource SessionIcon}" Data="{StaticResource SerialIcon}"/>
+                                    <TextBlock Text="新建串口" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </StackPanel>
+                </Viewbox>
+            </Grid>
+        </ControlTemplate>
+        </ResourceDictionary>
+    </Window.Resources>
+    <Grid x:Name="WindowSurface" ClipToBounds="True">
+    <Grid x:Name="ShellSurface" Background="{StaticResource WorkspaceTint}" ClipToBounds="True">
+        <Grid.RowDefinitions><RowDefinition Height="38"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="22"/></Grid.RowDefinitions>
+        <Border Grid.RowSpan="4" IsHitTestVisible="False">
+            <Border.Background>
+                <ImageBrush x:Name="WorkspaceBackground" Stretch="UniformToFill" AlignmentX="Center" AlignmentY="Center"/>
+            </Border.Background>
+        </Border>
+        <DockPanel Background="{DynamicResource TitleSurface}" LastChildFill="True">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="0,6,0,0" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                <Button Width="34" Margin="0" Click="MinimizeWindow" ToolTip="最小化" AutomationProperties.Name="最小化">
+                    <TextBlock Text="&#xE921;" Style="{StaticResource ToolGlyph}"/>
+                </Button>
+                <Button Width="34" Margin="0" Click="ToggleMaximizeWindow" ToolTip="最大化或还原" AutomationProperties.Name="最大化或还原">
+                    <TextBlock>
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource ToolGlyph}">
+                                <Setter Property="Text" Value="&#xE922;"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType=Window}}" Value="Maximized">
+                                        <Setter Property="Text" Value="&#xE923;"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Button>
+                <Button Width="34" Margin="0" Click="CloseWindow" ToolTip="关闭窗口" AutomationProperties.Name="关闭窗口">
+                    <TextBlock Text="&#xE8BB;" Style="{StaticResource ToolGlyph}"/>
+                </Button>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0" IsHitTestVisible="False">
+                <Image Width="19" Height="19" RenderOptions.BitmapScalingMode="HighQuality"
+                       Source="{Binding Icon, RelativeSource={RelativeSource AncestorType=Window}}"/>
+                <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="6,0,0,0"/>
+            </StackPanel>
+        </DockPanel>
+        <Border Grid.Row="1" Background="{DynamicResource ToolbarSurface}" BorderBrush="{StaticResource PanelLine}" BorderThickness="0,0,0,1">
+            <StackPanel Margin="10,4">
+                <StackPanel Orientation="Horizontal" x:Name="MainToolbar" TextElement.FontSize="14">
+                    <Menu FontSize="14" Background="Transparent" Foreground="#E5EAF0" VerticalAlignment="Center" Margin="0,0,5,0">
+                        <MenuItem x:Name="NewMenu" Header="新建(_N)" AutomationProperties.AccessKey="Alt+N" Style="{StaticResource ToolbarMenu}">
+                            <MenuItem.Icon>
+                                <Path Stroke="#ECECEA" Width="17" Height="17" Stretch="Uniform" StrokeLineJoin="Round" Data="M13,20 H3 V2 H12 L17,7 V11 M12,2 V7 H17 M16,12 V21 M11.5,16.5 H20.5"/>
+                            </MenuItem.Icon>
+                            <MenuItem Header="SSH 会话…" Style="{StaticResource DarkMenuEntry}" Click="NewSsh"/>
+                            <MenuItem Header="串口会话…" Style="{StaticResource DarkMenuEntry}" Click="NewSerial"/>
+                        </MenuItem>
+                        <MenuItem x:Name="ViewMenu" Header="视图(_V)" AutomationProperties.AccessKey="Alt+V" Style="{StaticResource ToolbarMenu}">
+                            <MenuItem.Icon>
+                                <Path Stroke="#ECECEA" Width="16" Height="16" Stretch="Uniform" StrokeLineJoin="Round" Data="M1,1 H7 V7 H1 Z M11,1 H17 V7 H11 Z M1,11 H7 V17 H1 Z M11,11 H17 V17 H11 Z"/>
+                            </MenuItem.Icon>
+                            <MenuItem x:Name="ShowSavedSessions" Header="已保存会话" IsCheckable="True"
+                                      Style="{StaticResource DarkMenuEntry}" Click="ToggleSavedSessions"/>
+                            <MenuItem Header="背景设置…" Style="{StaticResource DarkMenuEntry}" Click="ConfigureBackground"/>
+                            <MenuItem x:Name="SinglePane" Header="单窗口" IsCheckable="True" Style="{StaticResource DarkMenuEntry}" Click="ChangeLayout"/>
+                            <MenuItem x:Name="SplitLeftRight" Header="垂直分割（左右）" IsCheckable="True" Style="{StaticResource DarkMenuEntry}" Click="ChangeLayout"/>
+                            <MenuItem x:Name="SplitTopBottom" Header="水平分割（上下）" IsCheckable="True" Style="{StaticResource DarkMenuEntry}" Click="ChangeLayout"/>
+                        </MenuItem>
+                    </Menu>
+                    <Button AutomationProperties.Name="文件传输" AutomationProperties.AccessKey="Alt+F" Click="OpenTransfer" ToolTip="有 SSH 会话时直接打开 SFTP，否则选择连接方式">
+                        <StackPanel Orientation="Horizontal" Margin="3,0">
+                            <TextBlock Text="⇄" FontSize="17" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                            <AccessText Text="文件传输(_F)" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <Button.ContextMenu>
+                            <ContextMenu Style="{StaticResource DarkContextMenu}">
+                                <MenuItem Header="新建文件传输连接…" Click="OpenTransferDialog" Style="{StaticResource DarkMenuEntry}"/>
+                            </ContextMenu>
+                        </Button.ContextMenu>
+                    </Button>
+                    <Border Width="1" Background="#414447" Margin="1,6,6,6"/>
+                    <Button AutomationProperties.Name="串口/网络调试助手" AutomationProperties.AccessKey="Alt+D" Click="OpenNetwork" ToolTip="打开串口、TCP 和 UDP 调试标签">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Style="{StaticResource SessionIcon}" Width="19" Height="16" Data="{StaticResource SerialIcon}"/>
+                            <AccessText Text="串口/网络调试助手(_D)" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" x:Name="SessionToolbar" Margin="0,4,0,0">
+                    <Button x:Name="SaveSessionButton" Click="SaveCurrentSession" AutomationProperties.Name="保存当前会话"
+                            ToolTipService.ShowOnDisabled="True">
+                        <TextBlock Text="&#xE74E;" Style="{StaticResource ToolGlyph}"/>
+                    </Button>
+                    <Button x:Name="ReconnectButton" Click="Reconnect" ToolTip="重连（Ctrl+R）" AutomationProperties.Name="重连">
+                        <Viewbox Width="17" Height="17">
+                            <Canvas Width="24" Height="24">
+                                <Path Data="M 10,13 A 5,5 0 0 0 17.5,13.5 L 20.5,10.5 A 5,5 0 0 0 13.5,3.5 L 11.8,5.2"
+                                      Stroke="{StaticResource PaneAccent}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                <Path Data="M 14,11 A 5,5 0 0 0 6.5,10.5 L 3.5,13.5 A 5,5 0 0 0 10.5,20.5 L 12.2,18.8"
+                                      Stroke="#CFDEE4" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                            </Canvas>
+                        </Viewbox>
+                    </Button>
+                    <Button x:Name="DisconnectButton" Click="Disconnect" ToolTip="断开连接" AutomationProperties.Name="断开连接">
+                        <Viewbox Width="17" Height="17">
+                            <Canvas Width="24" Height="24">
+                                <Path Data="M 12.5,5 L 14,3.5 A 4.6,4.6 0 0 1 20.5,10 L 19,11.5 M 11.5,19 L 10,20.5 A 4.6,4.6 0 0 1 3.5,14 L 5,12.5"
+                                      Stroke="#CFDEE4" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                <Path Data="M 5,4 L 8,7 M 3,8 L 6,9 M 16,17 L 19,20 M 18,15 L 21,16"
+                                      Stroke="#FF8584" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                            </Canvas>
+                        </Viewbox>
+                    </Button>
+                    <Border Width="1" Background="{StaticResource PanelLine}" Margin="4,5,7,5"/>
+                    <Button x:Name="RecordButton" Click="ToggleRecording" MinWidth="92" AutomationProperties.Name="{Binding Text, ElementName=RecordLabel}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock x:Name="RecordGlyph" Text="&#xE74E;" Style="{StaticResource ToolGlyph}" Margin="0,0,6,0"/>
+                            <TextBlock x:Name="RecordLabel" Text="保存到日志"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="StopLogButton" Click="StopRecording" ToolTip="停止写入当前会话日志" AutomationProperties.Name="停止写入当前会话日志">
+                        <TextBlock Text="&#xE71A;" Style="{StaticResource ToolGlyph}"/>
+                    </Button>
+                    <Button x:Name="OpenLogButton" Click="OpenLog" ToolTip="打开当前会话日志（原始二进制日志在文件资源管理器中定位）" AutomationProperties.Name="打开当前会话日志">
+                        <TextBlock Text="&#xE838;" Style="{StaticResource ToolGlyph}"/>
+                    </Button>
+                    <Border Width="1" Background="{StaticResource PanelLine}" Margin="4,5,7,5"/>
+                    <Button x:Name="SearchButton" Click="SearchTerminal" ToolTip="搜索终端输出（Ctrl+F）" AutomationProperties.Name="搜索终端输出">
+                        <TextBlock Text="&#xE721;" Style="{StaticResource ToolGlyph}"/>
+                    </Button>
+                    <Button x:Name="HighlightButton" Click="EditHighlightRules" ToolTip="高亮规则" AutomationProperties.Name="高亮规则">
+                        <TextBlock Text="&#xE7E6;" Style="{StaticResource ToolGlyph}"/>
+                    </Button>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <Border x:Name="SavedSessionsPane" Width="230" Background="{DynamicResource SavedSessionsSurface}" BorderBrush="{StaticResource PanelLine}" BorderThickness="0,0,1,0"
+                    Visibility="Collapsed">
+                <DockPanel Margin="14">
+                    <TextBlock DockPanel.Dock="Top" Text="已保存会话" Foreground="#AFBAC6" FontWeight="SemiBold" Margin="4,0,0,7"/>
+                    <UniformGrid DockPanel.Dock="Bottom" Columns="3" Margin="0,8,0,0">
+                        <Button x:Name="ConnectProfileButton" Content="连接" Click="ConnectSaved"/>
+                        <Button x:Name="EditProfileButton" Content="编辑" Click="EditProfile"/>
+                        <Button x:Name="RemoveProfileButton" Content="移除" Click="RemoveProfile" Margin="0"/>
+                    </UniformGrid>
+                    <ListBox x:Name="Profiles" Background="Transparent" Foreground="#E2E9E5" BorderThickness="0"
+                             MouseDoubleClick="ConnectSaved" KeyDown="ProfileKeyDown" SelectionChanged="ProfileSelectionChanged"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="已保存会话">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding Endpoint}" TextTrimming="CharacterEllipsis" Foreground="#AFBAC6" FontSize="11" Margin="0,3,0,0"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </DockPanel>
+            </Border>
+            <Grid Grid.Column="1" Margin="0">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+                <Border Background="{DynamicResource QuickSessionsSurface}" BorderBrush="{StaticResource PanelLine}" BorderThickness="0,0,0,1">
+                    <DockPanel Margin="8,2">
+                        <Button x:Name="PinSessionButton" DockPanel.Dock="Left" Click="PinSession"
+                                ToolTip="添加当前会话到快捷栏" AutomationProperties.Name="添加当前会话到快捷栏">
+                            <Path Width="18" Height="13" Stretch="Uniform" Stroke="#D6E7E1" StrokeThickness="1.5"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                  Data="M 1,6 L 9,6 M 5,2 L 5,10 M 12,2 L 16,6 L 12,10"/>
+                        </Button>
+                        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                            <ItemsControl x:Name="QuickSessions" AutomationProperties.Name="快捷会话">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Button Click="ConnectQuickSession" ToolTip="{Binding Endpoint}" AutomationProperties.Name="{Binding Name}">
+                                            <Button.ContextMenu>
+                                                <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}"
+                                                             Style="{StaticResource DarkContextMenu}">
+                                                    <MenuItem Header="编辑会话" Style="{StaticResource DarkMenuEntry}" Click="EditProfile"/>
+                                                    <MenuItem Header="从快捷栏移除" Style="{StaticResource DarkMenuEntry}" Click="UnpinSession"/>
+                                                </ContextMenu>
+                                            </Button.ContextMenu>
+                                            <TextBlock Text="{Binding Name}" MaxWidth="160" TextTrimming="CharacterEllipsis"/>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </DockPanel>
+                </Border>
+                <Grid x:Name="Terminals" Grid.Row="1">
+                    <Border x:Name="Pane1" Style="{StaticResource PaneFrame}">
+                        <Grid>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+                            <Border Background="{DynamicResource PaneHeader}">
+                                <TabControl x:Name="Tabs" Style="{StaticResource PaneTabs}" Margin="4,0,4,0"/>
+                            </Border>
+                            <Grid x:Name="PaneBody1" Grid.Row="1" ClipToBounds="True">
+                                <ContentControl x:Name="Empty" Focusable="False" Template="{StaticResource HomeWorkspace}"/>
+                            </Grid>
+                        </Grid>
+                    </Border>
+                    <Border x:Name="Pane2" Style="{StaticResource PaneFrame}">
+                        <Grid>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+                            <Border Background="{DynamicResource PaneHeader}">
+                                <TabControl x:Name="TabsTwo" Style="{StaticResource PaneTabs}" Margin="4,0,4,0"/>
+                            </Border>
+                            <Grid x:Name="PaneBody2" Grid.Row="1" ClipToBounds="True">
+                                <ContentControl x:Name="EmptyPane" Focusable="False" Template="{StaticResource HomeWorkspace}"/>
+                            </Grid>
+                        </Grid>
+                    </Border>
+                    <GridSplitter x:Name="PaneSplitter" ResizeBehavior="PreviousAndNext" ShowsPreview="True"
+                                  Background="Transparent" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+                        <GridSplitter.Template>
+                            <ControlTemplate TargetType="GridSplitter">
+                                <Border Background="Transparent">
+                                    <Border x:Name="Sash" Background="#495A66" CornerRadius="2" Opacity=".58" Margin="2"/>
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Sash" Property="Background" Value="{StaticResource PaneAccent}"/>
+                                        <Setter TargetName="Sash" Property="Opacity" Value="1"/>
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </GridSplitter.Template>
+                    </GridSplitter>
+                </Grid>
+            </Grid>
+        </Grid>
+        <Border Grid.Row="3" Background="{DynamicResource WindowStatusSurface}" BorderBrush="{StaticResource PanelLine}" BorderThickness="0,1,0,0">
+            <DockPanel Margin="14,0" LastChildFill="True">
+                <TextBlock x:Name="Details" DockPanel.Dock="Right" Foreground="#AFBAC6" VerticalAlignment="Center" MaxWidth="440" TextTrimming="CharacterEllipsis" Margin="12,0,0,0"/>
+                <TextBlock x:Name="Status" Text="就绪" Foreground="#E2E9E5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
+        </Border>
+    </Grid>
+    <Border Margin=".5" CornerRadius="9" BorderThickness="1" IsHitTestVisible="False">
+        <Border.BorderBrush>
+            <LinearGradientBrush StartPoint="0,0" EndPoint=".7,1">
+                <GradientStop Color="#686B69" Offset="0"/>
+                <GradientStop Color="#303332" Offset=".48"/>
+                <GradientStop Color="#515351" Offset="1"/>
+            </LinearGradientBrush>
+        </Border.BorderBrush>
+    </Border>
+    </Grid>
+</Window>
