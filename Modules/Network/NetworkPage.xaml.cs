@@ -205,7 +205,7 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
         else
         {
             if (peerStreams.Remove(peer.ToString(), out long stream))
-                display.EndStream(stream);
+                EndStream(stream);
             peers.Remove(peer);
         }
         if (PeerSelector.SelectedItem is null && peers.Count > 0) PeerSelector.SelectedIndex = 0;
@@ -310,8 +310,8 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
         catch (Exception ex) { status = $"关闭失败 · {ex.Message}"; }
         finally
         {
-            display.EndStream(connectionStream);
-            foreach (long stream in peerStreams.Values) display.EndStream(stream);
+            EndStream(connectionStream);
+            foreach (long stream in peerStreams.Values) EndStream(stream);
             peerStreams.Clear();
             connection = null;
             sendLifetime?.Dispose();
@@ -328,11 +328,8 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
         if (sent) tx += bytes.Length;
         else rx += bytes.Length;
         var packet = new NetworkLogPacket(DateTimeOffset.Now, sent, address, bytes, streamId);
-        if (!sent && !receiveLogStopping && receiveLog is { } capture && !capture.Append(packet.Time, address, bytes))
-        {
-            receiveLogOverloaded = true;
-            StopReceiveLog(capture);
-        }
+        if (!sent && !receiveLogStopping && receiveLog is { } capture && !capture.AppendBlock(packet.Time, address, bytes, streamId))
+            StopOverloadedReceiveLog(capture);
         packets.Enqueue(packet);
         loggedBytes += bytes.Length;
         if (packets.Count > MaxLogEntries || (loggedBytes > MaxLogBytes && packets.Count > 1))
@@ -354,6 +351,19 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
                 if (!disposed && lines.Count > 0) Log.ScrollIntoView(lines[^1]);
             }));
         }
+    }
+
+    private void EndStream(long streamId)
+    {
+        display.EndStream(streamId);
+        if (!receiveLogStopping && receiveLog is { } capture && !capture.EndStream(streamId))
+            StopOverloadedReceiveLog(capture);
+    }
+
+    private void StopOverloadedReceiveLog(ReceiveLog capture)
+    {
+        receiveLogOverloaded = true;
+        StopReceiveLog(capture);
     }
 
     private bool followPending;

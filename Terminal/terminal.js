@@ -41,6 +41,104 @@ term.onResize(({cols, rows}) => send("resize", {cols, rows}));
 term.onData(data => send("input", {data}));
 term.onBinary(data => send("binary", {data}));
 const terminal = document.getElementById("terminal");
+const terminalWorkspace = document.getElementById("terminal-workspace");
+const timestampGutter = document.getElementById("terminal-timestamps");
+const lineTimestamps = [];
+let receivedAt;
+let timestampFrame;
+let columnSelection = false;
+
+// Markers follow their buffer lines through scrollback trimming and terminal reflow.
+function timestampIndex(row) {
+    let low = 0;
+    let high = lineTimestamps.length;
+    while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        if (lineTimestamps[middle].marker.line < row) low = middle + 1;
+        else high = middle;
+    }
+    return low;
+}
+function rememberTimestamp(rowOffset) {
+    const buffer = term.buffer.active;
+    if (!receivedAt || buffer.type !== "normal") return;
+    const cursor = buffer.baseY + buffer.cursorY;
+    let row = cursor + rowOffset;
+    if (!buffer.getLine(row)?.translateToString(true)) return;
+    while (row > 0 && buffer.getLine(row).isWrapped) row--;
+    const index = timestampIndex(row);
+    if (lineTimestamps[index]?.marker.line === row) return;
+    const marker = term.registerMarker(row - cursor);
+    const entry = {marker, time: receivedAt};
+    lineTimestamps.splice(index, 0, entry);
+    marker.onDispose(() => {
+        const index = lineTimestamps.indexOf(entry);
+        if (index >= 0) lineTimestamps.splice(index, 1);
+    });
+}
+const timestampPrefix = time => `[${time}] `;
+
+function timestampSelection() {
+    if (timestampGutter.hidden || columnSelection || term.buffer.active.type !== "normal" ||
+        terminal.classList.contains("search-selection")) return undefined;
+    return term.getSelectionPosition();
+}
+function timestampIsSelected(row, selection) {
+    if (!selection) return false;
+    const {start, end} = selection;
+    return row >= start.y && row <= end.y && (row !== start.y || start.x === 0) &&
+        (row !== end.y || end.x > 0);
+}
+function selectedTerminalText() {
+    const text = term.getSelection();
+    const selection = timestampSelection();
+    if (!text || !selection) return text;
+
+    const buffer = term.buffer.active;
+    const lines = text.split("\n");
+    let index = timestampIndex(selection.start.y);
+    let line = 0;
+    for (let row = selection.start.y; row <= selection.end.y && line < lines.length; row++) {
+        if (row !== selection.start.y && buffer.getLine(row)?.isWrapped) continue;
+        while (index < lineTimestamps.length && lineTimestamps[index].marker.line < row) index++;
+        const stamp = lineTimestamps[index];
+        if (stamp?.marker.line === row && timestampIsSelected(row, selection))
+            lines[line] = timestampPrefix(stamp.time) + lines[line];
+        line++;
+    }
+    return lines.join("\n");
+}
+function redrawTimestamps() {
+    if (timestampGutter.hidden || timestampFrame !== undefined) return;
+    timestampFrame = requestAnimationFrame(() => {
+        timestampFrame = undefined;
+        const buffer = term.buffer.active;
+        const entries = document.createDocumentFragment();
+        const firstRow = terminal.querySelector(".xterm-rows > div");
+        if (buffer.type === "normal" && firstRow) {
+            const {top, height} = firstRow.getBoundingClientRect();
+            const offset = top - timestampGutter.getBoundingClientRect().top;
+            const start = buffer.viewportY;
+            const selection = timestampSelection();
+            for (let i = timestampIndex(start); i < lineTimestamps.length; i++) {
+                const {marker, time} = lineTimestamps[i];
+                if (marker.line >= start + term.rows) break;
+                const label = document.createElement("span");
+                label.style.top = `${offset + (marker.line - start) * height}px`;
+                label.style.lineHeight = `${height}px`;
+                label.textContent = timestampPrefix(time);
+                label.classList.toggle("selected", timestampIsSelected(marker.line, selection));
+                entries.append(label);
+            }
+        }
+        timestampGutter.replaceChildren(entries);
+    });
+}
+term.onLineFeed(() => rememberTimestamp(-1));
+term.onScroll(redrawTimestamps);
+term.onRender(redrawTimestamps);
+term.onSelectionChange(redrawTimestamps);
+term.buffer.onBufferChange(redrawTimestamps);
 const menu = document.getElementById("terminal-menu");
 const copyButton = menu.querySelector('[data-action="copy"]');
 const pasteButton = menu.querySelector('[data-action="paste"]');
@@ -64,6 +162,7 @@ search.onDidChangeResults(({resultIndex, resultCount}) => {
         : resultIndex < 0 ? String(resultCount) : `${resultIndex + 1} / ${resultCount}`;
 });
 function findMatch(previous = false, incremental = false) {
+    columnSelection = false;
     if (!searchQuery.value) {
         terminal.classList.remove("search-selection");
         search.clearDecorations();
@@ -95,6 +194,8 @@ function clearScreen() {
     if (searchQuery.value) searchResult.textContent = "无匹配";
     // Erase the display and scrollback without resetting the terminal modes.
     term.write("\x1b[2J\x1b[3J\x1b[H", () => {
+        for (const {marker} of lineTimestamps.slice()) marker.dispose();
+        redrawTimestamps();
         if (!searchBar.hidden) findMatch(false, true);
     });
     term.focus();
@@ -116,20 +217,38 @@ let dragging = false;
 let selectionTimer;
 let menuSelection = "";
 let connected = false;
-const copy = (data = term.getSelection()) => {
+const copy = (data = selectedTerminalText()) => {
     if (data) send("copy", {data});
 };
 function scheduleCopy() {
     clearTimeout(selectionTimer);
     if (!dragging) selectionTimer = setTimeout(() => copy(), 60);
 }
-terminal.addEventListener("pointerdown", event => {
+terminalWorkspace.addEventListener("pointerdown", event => {
     send("focused");
     if (event.button === 0) {
         terminal.classList.remove("search-selection");
         dragging = true;
         clearTimeout(selectionTimer);
     }
+}, true);
+terminalWorkspace.addEventListener("mousedown", event => {
+    if (event.button === 0 && (!event.shiftKey || term.modes.mouseTrackingMode !== "none"))
+        columnSelection = event.detail === 1 && event.altKey;
+    redrawTimestamps();
+}, true);
+timestampGutter.addEventListener("mousedown", event => {
+    if (event.button !== 0 || !term.element || (term.modes.mouseTrackingMode !== "none" && !event.shiftKey)) return;
+    event.preventDefault();
+    term.focus();
+    // Hand off to xterm's drag selection at column zero, using the same viewport row.
+    term.element.dispatchEvent(new MouseEvent("mousedown", {
+        cancelable: true, button: event.button, buttons: event.buttons, detail: event.detail,
+        clientX: event.clientX, clientY: event.clientY, altKey: event.altKey, shiftKey: event.shiftKey
+    }));
+});
+window.addEventListener("pointermove", () => {
+    if (dragging) redrawTimestamps();
 }, true);
 window.addEventListener("pointerup", event => {
     if (event.button === 0 && dragging) {
@@ -145,7 +264,7 @@ function closeMenu(restoreFocus = false) {
     if (restoreFocus) term.focus();
 }
 function openMenu(x, y) {
-    menuSelection = term.getSelection();
+    menuSelection = selectedTerminalText();
     copyButton.disabled = !menuSelection;
     pasteButton.disabled = !connected;
     menu.hidden = false;
@@ -153,10 +272,16 @@ function openMenu(x, y) {
     menu.style.top = Math.max(0, Math.min(y, window.innerHeight - menu.offsetHeight - 4)) + "px";
     [copyButton, pasteButton, clearButton].find(button => !button.disabled).focus();
 }
-terminal.addEventListener("contextmenu", event => {
+terminalWorkspace.addEventListener("contextmenu", event => {
     event.preventDefault();
     openMenu(event.clientX, event.clientY);
 });
+terminalWorkspace.addEventListener("copy", event => {
+    if (!timestampSelection() || !event.clipboardData) return;
+    event.clipboardData.setData("text/plain", selectedTerminalText());
+    event.preventDefault();
+    event.stopImmediatePropagation();
+}, true);
 menu.addEventListener("pointerdown", event => event.preventDefault());
 menu.addEventListener("click", event => {
     const button = event.target.closest("button");
@@ -214,9 +339,20 @@ bridge.addEventListener("message", ({data}) => {
             const text = data.binary
                 ? Uint8Array.from(atob(data.data), char => char.charCodeAt(0))
                 : data.data;
-            term.write(text, () => send("written", {id: data.id}));
+            receivedAt = data.timestamp;
+            term.write(text, () => {
+                rememberTimestamp(0);
+                receivedAt = undefined;
+                redrawTimestamps();
+                send("written", {id: data.id});
+            });
             break;
         }
+        case "timestamps":
+            timestampGutter.hidden = !data.enabled;
+            resize();
+            redrawTimestamps();
+            break;
         case "focus":
             resize();
             if (!highlights.editing && searchBar.hidden) term.focus();
@@ -228,13 +364,32 @@ bridge.addEventListener("message", ({data}) => {
         case "highlights": highlights.apply(data.rules); break;
         case "clear": clearScreen(); break;
         case "paste": term.paste(data.data); break;
-        case "echo": term.write(data.data); break;
         case "settings":
             term.options.convertEol = data.convertEol;
             term.options.scrollback = data.scrollback;
             break;
     }
 });
+function readLogSnapshot(includeTimestamps = false) {
+    const buffer = term.buffer.active;
+    const cursorRow = buffer.baseY + buffer.cursorY;
+    let last = buffer.length - 1;
+    while (last > cursorRow && !buffer.getLine(last).translateToString(true)) last--;
+    const parts = [];
+    let timestamp = 0;
+    for (let row = 0; row <= last; row++) {
+        const line = buffer.getLine(row);
+        if (row > 0 && !line.isWrapped) parts.push("\r\n");
+        if (includeTimestamps && buffer.type === "normal") {
+            while (timestamp < lineTimestamps.length && lineTimestamps[timestamp].marker.line < row) timestamp++;
+            if (lineTimestamps[timestamp]?.marker.line === row) parts.push(timestampPrefix(lineTimestamps[timestamp].time));
+        }
+        const continues = row < last && buffer.getLine(row + 1).isWrapped;
+        parts.push(line.translateToString(!continues));
+    }
+    return parts.join("");
+}
+
 // FitAddon measures the active font when the terminal opens.
 document.fonts.load('13.333px "MyShell Mono"').catch(() => []).then(() => {
     term.open(terminal);

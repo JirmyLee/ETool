@@ -12,7 +12,22 @@ body { display: flex; flex-direction: column; }
     pointer-events: none;
     background-repeat: no-repeat;
 }
-#terminal { position: relative; box-sizing: border-box; flex: 1; min-height: 0; padding: 6px 8px; }
+#terminal-workspace { display: flex; flex: 1; min-height: 0; }
+#terminal { position: relative; box-sizing: border-box; flex: 1; min-width: 0; padding: 6px 8px; }
+#terminal-timestamps {
+    position: relative;
+    width: 15ch;
+    margin-left: 8px;
+    flex: none;
+    overflow: hidden;
+    color: #d9af6c;
+    font: 13.333px "MyShell Mono", Consolas, monospace;
+    user-select: none;
+    cursor: text;
+}
+#terminal-timestamps:not([hidden]) + #terminal { padding-left: 0; }
+#terminal-timestamps > span { position: absolute; inset-inline: 0; white-space: pre; }
+#terminal-timestamps > .selected { background: #fff; color: #000; }
 /* Soften plain-text strokes without changing the terminal's cell dimensions. */
 #terminal .xterm-rows > div > span:not([class], [style*="color:"]) {
     -webkit-text-stroke: 0.25px rgb(0 0 0 / 70%);

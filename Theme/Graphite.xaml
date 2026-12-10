@@ -9,7 +9,7 @@
     <SolidColorBrush x:Key="GraphiteHover" Color="#323538"/>
     <SolidColorBrush x:Key="GraphiteSelected" Color="#493821"/>
 
-    <Style x:Key="GraphiteButton" TargetType="Button">
+    <Style x:Key="GraphiteButton" TargetType="ButtonBase">
         <Setter Property="Foreground" Value="{StaticResource GraphiteText}"/>
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="BorderBrush" Value="Transparent"/>
@@ -20,7 +20,7 @@
         <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
         <Setter Property="Template">
             <Setter.Value>
-                <ControlTemplate TargetType="Button">
+                <ControlTemplate TargetType="ButtonBase">
                     <Border x:Name="Surface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="4" Padding="{TemplateBinding Padding}">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>

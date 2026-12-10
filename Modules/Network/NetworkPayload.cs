@@ -40,41 +40,13 @@ internal static class NetworkPayload
         return bytes;
     }
 
-    public static string Display(ReadOnlySpan<byte> bytes, NetworkFormat format)
+    public static string DisplayHex(ReadOnlySpan<byte> bytes)
     {
         var result = new StringBuilder();
-        if (format == NetworkFormat.Ascii)
+        foreach (byte value in bytes)
         {
-            foreach (byte value in bytes)
-            {
-                if (value is >= 32 and < 127 && value != '\\') result.Append((char)value);
-                else AppendEscaped(result, (char)value);
-            }
-        }
-        else if (format == NetworkFormat.Utf8)
-        {
-            // Receive capture is a byte-block log. Keep a reversible record even when
-            // a block begins or ends in the middle of a UTF-8 character.
-            while (!bytes.IsEmpty)
-            {
-                if (Rune.DecodeFromUtf8(bytes, out Rune value, out int length) != System.Buffers.OperationStatus.Done)
-                {
-                    result.Append($"\\x{bytes[0]:X2}");
-                    bytes = bytes[1..];
-                    continue;
-                }
-                if (Rune.IsControl(value) || value.Value == '\\') AppendEscaped(result, (char)value.Value);
-                else result.Append(value.ToString());
-                bytes = bytes[length..];
-            }
-        }
-        else
-        {
-            foreach (byte value in bytes)
-            {
-                if (result.Length > 0) result.Append(' ');
-                result.Append(value.ToString("X2", CultureInfo.InvariantCulture));
-            }
+            if (result.Length > 0) result.Append(' ');
+            result.Append(value.ToString("X2", CultureInfo.InvariantCulture));
         }
         return result.ToString();
     }

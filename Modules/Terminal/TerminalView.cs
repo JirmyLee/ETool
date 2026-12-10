@@ -140,6 +140,7 @@ internal sealed class TerminalView : IDisposable
         Send(new { type = "clear" });
     }
     public void SetConnected(bool connected) => Send(new { type = "connection", connected });
+    public void SetShowTimestamps(bool enabled) => Send(new { type = "timestamps", enabled });
     public void SetBackdrop(TerminalBackdrop? value)
     {
         if (value == backdrop) return;
@@ -167,13 +168,19 @@ internal sealed class TerminalView : IDisposable
         });
         SetHighlightRules(profile.HighlightRules ?? []);
     }
-    public void Echo(string data) => Send(new { type = "echo", data });
+    public async Task<string> ReadLogSnapshotAsync(bool includeTimestamps)
+    {
+        if (!IsReady) throw new IOException("终端历史尚未就绪。");
+        var result = await View.ExecuteScriptAsync(includeTimestamps ? "readLogSnapshot(true)" : "readLogSnapshot()")
+            .WaitAsync(TimeSpan.FromSeconds(15));
+        return JsonSerializer.Deserialize<string>(result) ?? throw new IOException("无法读取终端历史。");
+    }
 
-    public async Task WriteAsync(string data, bool binary, CancellationToken cancellation)
+    public async Task WriteAsync(string data, bool binary, string timestamp, CancellationToken cancellation)
     {
         if (data.Length == 0 || disposed) return;
         writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Send(new { type = "output", data, binary, id = ++writeId });
+        Send(new { type = "output", data, binary, timestamp, id = ++writeId });
         try { await writing.Task.WaitAsync(TimeSpan.FromSeconds(15), cancellation); }
         finally { writing = null; }
     }

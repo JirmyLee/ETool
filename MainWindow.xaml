@@ -403,6 +403,24 @@
                     <Button x:Name="OpenLogButton" Click="OpenLog" ToolTip="打开当前会话日志（原始二进制日志在文件资源管理器中定位）" AutomationProperties.Name="打开当前会话日志">
                         <TextBlock Text="&#xE838;" Style="{StaticResource ToolGlyph}"/>
                     </Button>
+                    <ToggleButton x:Name="TimestampButton" Checked="ToggleTerminalTimestamps" Unchecked="ToggleTerminalTimestamps"
+                                  ToolTip="在当前终端和文本日志中显示时间戳" AutomationProperties.Name="时间戳">
+                        <ToggleButton.Style>
+                            <Style TargetType="ToggleButton" BasedOn="{StaticResource GraphiteButton}">
+                                <Style.Triggers>
+                                    <Trigger Property="IsChecked" Value="True">
+                                        <Setter Property="Foreground" Value="{StaticResource PaneAccent}"/>
+                                        <Setter Property="BorderBrush" Value="{StaticResource PaneAccent}"/>
+                                        <Setter Property="Background" Value="{StaticResource GraphiteSelected}"/>
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ToggleButton.Style>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE917;" Style="{StaticResource ToolGlyph}" Margin="0,0,6,0"/>
+                            <TextBlock Text="时间戳"/>
+                        </StackPanel>
+                    </ToggleButton>
                     <Border Width="1" Background="{StaticResource PanelLine}" Margin="4,5,7,5"/>
                     <Button x:Name="SearchButton" Click="SearchTerminal" ToolTip="搜索终端输出（Ctrl+F）" AutomationProperties.Name="搜索终端输出">
                         <TextBlock Text="&#xE721;" Style="{StaticResource ToolGlyph}"/>

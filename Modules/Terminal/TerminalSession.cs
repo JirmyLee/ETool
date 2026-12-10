@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading.Channels;
@@ -12,6 +13,7 @@ internal sealed class TerminalSession : IWorkspacePage
     private readonly Func<string, string, bool> trust;
     private readonly Func<string, string?> prompt;
     private readonly SessionLog log = new();
+    private readonly SemaphoreSlim outputGate = new(1, 1);
     private Task? initialization;
     private CancellationTokenSource? lifetime;
     private Task? running;
@@ -22,6 +24,7 @@ internal sealed class TerminalSession : IWorkspacePage
     public string Title => Profile.Display;
     public FrameworkElement View => terminal.View;
     public bool ViewReady => terminal.IsReady;
+    public bool ShowTimestamps { get; private set; }
     public bool InUse => lifetime is not null;
     public bool Online { get; private set; }
     public string? TransferCredential { get; private set; }
@@ -48,6 +51,11 @@ internal sealed class TerminalSession : IWorkspacePage
 
     public void Activate() => terminal.Activate();
     public void ShowSearch() => terminal.ShowSearch();
+    public void SetShowTimestamps(bool enabled)
+    {
+        ShowTimestamps = enabled;
+        terminal.SetShowTimestamps(enabled);
+    }
     public void SetBackdrop(TerminalBackdrop? backdrop) => terminal.SetBackdrop(backdrop);
     public void EditHighlightRules() => terminal.EditHighlightRules();
     public void SetHighlightRules(HighlightRule[] rules)
@@ -90,7 +98,7 @@ internal sealed class TerminalSession : IWorkspacePage
             cancellation.ThrowIfCancellationRequested();
             if (!Recording && Profile.AutoLog.Length > 0)
             {
-                try { await StartLogAsync(Profile.AutoLog); }
+                try { await log.StartAsync(Profile.AutoLog); }
                 catch (Exception ex) { logError = "自动录制失败 · " + ex.Message; }
             }
             outgoing = Channel.CreateBounded<byte[]>(128);
@@ -152,31 +160,61 @@ internal sealed class TerminalSession : IWorkspacePage
         bool utf8 = encoding.CodePage == Encoding.UTF8.CodePage;
         var buffer = new byte[16384];
         var chars = new char[encoding.GetMaxCharCount(buffer.Length)];
-        while (true)
+        try
         {
-            cancellation.ThrowIfCancellationRequested();
-            int count;
-            try
+            while (true)
             {
-                count = transport is SerialTransport serial
-                    ? await Task.Run(() => serial.Read(buffer), cancellation)
-                    : await transport.Stream.ReadAsync(buffer.AsMemory(), cancellation);
+                cancellation.ThrowIfCancellationRequested();
+                int count;
+                try
+                {
+                    count = transport is SerialTransport serial
+                        ? await Task.Run(() => serial.Read(buffer), cancellation)
+                        : await transport.Stream.ReadAsync(buffer.AsMemory(), cancellation);
+                }
+                catch (TimeoutException) when (transport is SerialTransport) { continue; }
+                if (count == 0) break;
+
+                string timestamp = CurrentTimestamp();
+                string text = new(chars, 0, decoder.GetChars(buffer, 0, count, chars, 0));
+                await outputGate.WaitAsync();
+                try
+                {
+                    await AppendLogAsync(buffer.AsMemory(0, count), text, timestamp);
+                    await terminal.WriteAsync(utf8 ? Convert.ToBase64String(buffer, 0, count) : text, utf8, timestamp, cancellation);
+                }
+                finally { outputGate.Release(); }
             }
-            catch (TimeoutException) when (transport is SerialTransport) { continue; }
-            if (count == 0) break;
-            try { await log.AppendAsync(buffer, count); }
-            catch (Exception ex)
-            {
-                try { await log.StopAsync(); }
-                catch (IOException) { }
-                Update("日志写入失败 · " + ex.Message);
-            }
-            string data = utf8 ? Convert.ToBase64String(buffer, 0, count)
-                : new string(chars, 0, decoder.GetChars(buffer, 0, count, chars, 0));
-            await terminal.WriteAsync(data, utf8, cancellation);
         }
-        if (!utf8)
-            await terminal.WriteAsync(new string(chars, 0, decoder.GetChars([], 0, 0, chars, 0, flush: true)), false, cancellation);
+        finally
+        {
+            string remaining = new(chars, 0, decoder.GetChars([], 0, 0, chars, 0, flush: true));
+            if (remaining.Length > 0)
+            {
+                await outputGate.WaitAsync();
+                try
+                {
+                    string timestamp = CurrentTimestamp();
+                    await AppendLogAsync(ReadOnlyMemory<byte>.Empty, remaining, timestamp);
+                    if (!utf8 && !cancellation.IsCancellationRequested)
+                        await terminal.WriteAsync(remaining, false, timestamp, cancellation);
+                }
+                finally { outputGate.Release(); }
+            }
+        }
+    }
+
+    private static string CurrentTimestamp() => DateTime.Now.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture);
+
+    private async Task AppendLogAsync(ReadOnlyMemory<byte> bytes, string text, string timestamp)
+    {
+        try { await log.AppendAsync(bytes, text, ShowTimestamps ? timestamp : null); }
+        catch (Exception ex)
+        {
+            try { await log.StopAsync(); }
+            catch (IOException) { }
+            Update("日志写入失败 · " + ex.Message);
+        }
     }
 
     private async Task WriteInputAsync(ITerminalTransport transport, ChannelReader<byte[]> input, CancellationToken cancellation)
@@ -227,10 +265,41 @@ internal sealed class TerminalSession : IWorkspacePage
             return;
         }
         if (!binary && Profile.Kind == ConnectionKind.Serial && Profile.LocalEcho)
-            terminal.Echo(value == "\r" ? "\r\n" : value);
+            _ = EchoInputAsync(value == "\r" ? "\r\n" : value, lifetime!.Token);
     }
 
-    public Task StartLogAsync(string path) => UpdateLogAsync(log.StartAsync(path, Profile.GetEncoding()));
+    private async Task EchoInputAsync(string text, CancellationToken cancellation)
+    {
+        await outputGate.WaitAsync();
+        try
+        {
+            if (!Online || cancellation.IsCancellationRequested) return;
+            string timestamp = CurrentTimestamp();
+            await AppendLogAsync(ReadOnlyMemory<byte>.Empty, text, timestamp);
+            await terminal.WriteAsync(text, false, timestamp, cancellation);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception ex) { Update("本地回显失败 · " + ex.Message); }
+        finally { outputGate.Release(); }
+    }
+
+    public async Task StartLogAsync(string path)
+    {
+        await outputGate.WaitAsync();
+        try
+        {
+            if (!Online) return;
+            string? snapshot = SessionLog.IsText(path) ? await terminal.ReadLogSnapshotAsync(ShowTimestamps) : null;
+            if (Online) await log.StartAsync(path, snapshot);
+        }
+        finally
+        {
+            outputGate.Release();
+            Changed?.Invoke();
+        }
+    }
+
+    public Task<string?> GetFlushedLogPathAsync() => log.GetFlushedPathAsync();
     public Task ToggleLogAsync() => UpdateLogAsync(log.TogglePauseAsync());
     public Task StopLogAsync() => UpdateLogAsync(log.StopAsync());
     private async Task UpdateLogAsync(Task operation)

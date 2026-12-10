@@ -24,6 +24,7 @@ public partial class MainWindow : Window
     private Dictionary<string, string> hostKeys = new(StringComparer.Ordinal);
     private bool closing;
     private bool allowClose;
+    private bool changingRecording;
     private bool hostKeysLoaded;
     private BackgroundSettings background = new();
     private BitmapSource? backgroundImage;
@@ -416,14 +417,15 @@ public partial class MainWindow : Window
         SinglePane.IsChecked = split == SplitLayout.Single;
         PinSessionButton.IsEnabled = terminal is not null && !profiles.Any(profile => profile.Id == terminal.Profile.Id && profile.Pinned);
         PinSessionButton.ToolTip = terminal is null || PinSessionButton.IsEnabled ? "添加当前会话到快捷栏" : "当前会话已在快捷栏";
-        SearchButton.IsEnabled = HighlightButton.IsEnabled = terminal is { ViewReady: true };
+        SearchButton.IsEnabled = HighlightButton.IsEnabled = TimestampButton.IsEnabled = terminal is { ViewReady: true };
+        TimestampButton.IsChecked = terminal?.ShowTimestamps == true;
         SaveSessionButton.IsEnabled = terminal is not null && !profiles.Any(profile => profile.Id == terminal.Profile.Id);
         SaveSessionButton.ToolTip = terminal is null ? "选中 SSH 或串口终端标签后可保存会话"
             : SaveSessionButton.IsEnabled ? "保存当前会话到会话列表"
             : "当前会话已保存，可在 视图(V) → 已保存会话 中查看";
         ReconnectButton.IsEnabled = terminal is { InUse: false };
         DisconnectButton.IsEnabled = terminal is { InUse: true };
-        RecordButton.IsEnabled = terminal is { Online: true };
+        RecordButton.IsEnabled = !changingRecording && terminal is { Online: true };
         StopLogButton.IsEnabled = terminal is { Recording: true };
         OpenLogButton.IsEnabled = terminal?.LogPath is not null;
         RecordLabel.Text = terminal is { Recording: true }
@@ -433,7 +435,7 @@ public partial class MainWindow : Window
         RecordGlyph.Foreground = new System.Windows.Media.SolidColorBrush(terminal is { Recording: true, Paused: false }
             ? System.Windows.Media.Color.FromRgb(246, 125, 133) : System.Windows.Media.Color.FromRgb(213, 225, 239));
         RecordButton.ToolTip = terminal is { Recording: true }
-            ? terminal.Paused ? "继续写入会话日志" : "暂停写入会话日志" : "将当前会话收到的终端输出写入日志文件";
+            ? terminal.Paused ? "继续写入会话日志" : "暂停写入会话日志" : "保存当前终端文本及后续输出，或从现在起录制原始字节";
         Status.Text = terminal?.Status ?? "就绪";
         Details.Text = terminal is null ? "" : $"{terminal.Profile.Endpoint}  ·  {terminal.Profile.EncodingName}" +
             (terminal.Recording ? terminal.Paused ? "  ·  录制已暂停" : "  ·  正在录制" : "");
@@ -442,6 +444,14 @@ public partial class MainWindow : Window
 
     private void SearchTerminal(object sender, RoutedEventArgs e) => Terminal?.ShowSearch();
     private void EditHighlightRules(object sender, RoutedEventArgs e) => Terminal?.EditHighlightRules();
+    private void ToggleTerminalTimestamps(object sender, RoutedEventArgs e)
+    {
+        if (Terminal is not { ViewReady: true } terminal) return;
+        bool enabled = TimestampButton.IsChecked == true;
+        if (terminal.ShowTimestamps == enabled) return;
+        terminal.SetShowTimestamps(enabled);
+        terminal.Activate();
+    }
     private void ChangeLayout(object sender, RoutedEventArgs e)
     {
         workspace.SetLayout(sender == SplitLeftRight ? SplitLayout.SideBySide
@@ -484,10 +494,20 @@ public partial class MainWindow : Window
 
     private async void ToggleRecording(object sender, RoutedEventArgs e)
     {
-        if (Terminal is not { Online: true } terminal) return;
-        if (terminal.Recording) await RunUiAsync(terminal.ToggleLogAsync);
-        else if (ConnectionDialog.SelectLog(this) is { } path && terminal.Online)
-            await RunUiAsync(() => terminal.StartLogAsync(path));
+        if (changingRecording || Terminal is not { Online: true } terminal) return;
+        changingRecording = true;
+        Refresh();
+        try
+        {
+            if (terminal.Recording) await RunUiAsync(terminal.ToggleLogAsync);
+            else if (ConnectionDialog.SelectLog(this) is { } path && terminal.Online)
+                await RunUiAsync(() => terminal.StartLogAsync(path));
+        }
+        finally
+        {
+            changingRecording = false;
+            Refresh();
+        }
     }
 
     private async void StopRecording(object sender, RoutedEventArgs e)
@@ -495,11 +515,12 @@ public partial class MainWindow : Window
         if (Terminal is { } terminal) await RunUiAsync(terminal.StopLogAsync);
     }
 
-    private void OpenLog(object sender, RoutedEventArgs e)
+    private async void OpenLog(object sender, RoutedEventArgs e)
     {
-        if (Terminal?.LogPath is not { } path) return;
+        if (Terminal is not { LogPath: not null } terminal) return;
         try
         {
+            if (await terminal.GetFlushedLogPathAsync() is not { } path) return;
             if (Path.GetExtension(path).Equals(".txt", StringComparison.OrdinalIgnoreCase))
                 Process.Start(new ProcessStartInfo("notepad.exe") { ArgumentList = { path } });
             else

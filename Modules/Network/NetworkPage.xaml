@@ -297,7 +297,7 @@
                     </ComboBox>
                 </DockPanel>
                 <Button x:Name="CaptureButton" Content="保存接收数据…" Click="ToggleReceiveLog" Margin="0,1,0,0"
-                        ToolTip="按收到的字节块保存。导出记录可保存当前日志中的文本行。"/>
+                        ToolTip="UTF-8 和 ASCII 按实际换行保存。HEX 按收到的字节块保存。"/>
                 <TextBlock x:Name="CaptureStatus" Foreground="{StaticResource PaneAccent}" TextWrapping="Wrap" Margin="0,4,0,0">
                     <TextBlock.Style>
                         <Style TargetType="TextBlock">

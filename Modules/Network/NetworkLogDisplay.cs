@@ -13,9 +13,9 @@ internal sealed class NetworkLogDisplay(ObservableCollection<string> lines, int 
     private bool showTimestamp;
     private long firstRow;
 
-    private sealed class TextStream(Decoder? decoder)
+    private sealed class TextStream(NetworkFormat format)
     {
-        public Decoder? Decoder { get; } = decoder;
+        public NetworkTextDecoder Decoder { get; } = new(format);
         public StringBuilder Text { get; } = new();
         public long Row { get; set; } = -1;
         public string Prefix { get; set; } = "";
@@ -36,7 +36,7 @@ internal sealed class NetworkLogDisplay(ObservableCollection<string> lines, int 
     {
         if (format == NetworkFormat.Hex || packet.Bytes.Length == 0)
         {
-            AddRow($"{Prefix(packet)}[{packet.Bytes.Length} B]  {NetworkPayload.Display(packet.Bytes, format)}");
+            AddRow($"{Prefix(packet)}[{packet.Bytes.Length} B]  {NetworkPayload.DisplayHex(packet.Bytes)}");
             return;
         }
 
@@ -44,12 +44,12 @@ internal sealed class NetworkLogDisplay(ObservableCollection<string> lines, int 
         if (packet.StreamId is { } id)
         {
             if (!streams.TryGetValue(id, out var existing))
-                streams.Add(id, stream = CreateStream());
+                streams.Add(id, stream = new TextStream(format));
             else
                 stream = existing;
         }
         else
-            stream = CreateStream();
+            stream = new TextStream(format);
 
         stream.LastPacket = packet;
         AppendBytes(stream, packet, flush: packet.StreamId is null);
@@ -61,19 +61,8 @@ internal sealed class NetworkLogDisplay(ObservableCollection<string> lines, int 
             AppendBytes(stream, packet with { Bytes = [] }, flush: true);
     }
 
-    private TextStream CreateStream() => new(format == NetworkFormat.Utf8 ? Encoding.UTF8.GetDecoder() : null);
-
-    private void AppendBytes(TextStream stream, NetworkLogPacket packet, bool flush)
-    {
-        if (stream.Decoder is { } decoder)
-        {
-            var decoded = new char[Encoding.UTF8.GetMaxCharCount(packet.Bytes.Length + 3)];
-            int length = decoder.GetChars(packet.Bytes.AsSpan(), decoded, flush);
-            AppendCharacters(stream, packet, decoded.AsSpan(0, length));
-        }
-        else if (packet.Bytes.Length > 0)
-            AppendCharacters(stream, packet, Encoding.Latin1.GetString(packet.Bytes));
-    }
+    private void AppendBytes(TextStream stream, NetworkLogPacket packet, bool flush) =>
+        AppendCharacters(stream, packet, stream.Decoder.Decode(packet.Bytes, flush));
 
     private void AppendCharacters(TextStream stream, NetworkLogPacket packet, ReadOnlySpan<char> chars)
     {
