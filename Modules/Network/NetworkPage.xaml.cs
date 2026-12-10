@@ -20,7 +20,9 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
     private readonly DispatcherTimer autoTimer = new();
     private readonly ObservableCollection<NetworkPeer> peers = new();
     private readonly ObservableCollection<string> lines = new();
-    private readonly Queue<Packet> packets = new();
+    private readonly Queue<NetworkLogPacket> packets = new();
+    private readonly NetworkLogDisplay display;
+    private readonly Dictionary<string, long> peerStreams = new();
     private NetworkConnection? connection;
     private Task? connectionWork, stopWork;
     private Task? sendWork;
@@ -29,12 +31,12 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
     private Task? receiveLogWork;
     private bool receiveLogStopping, receiveLogOverloaded;
     private bool ready, disposed;
-    private long tx, rx;
+    private long tx, rx, nextStream, connectionStream;
     private int loggedBytes;
-    private sealed record Packet(DateTimeOffset Time, bool Sent, string FromOrTo, byte[] Bytes);
 
     public NetworkPage()
     {
+        display = new NetworkLogDisplay(lines, MaxLogEntries);
         InitializeComponent();
         Log.ItemsSource = lines;
         PeerSelector.ItemsSource = peers;
@@ -53,6 +55,7 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
         autoTimer.Tick += (_, _) => TrySend();
         PreviewGotKeyboardFocus += (_, _) => Focused?.Invoke();
         PreviewMouseDown += (_, _) => Focused?.Invoke();
+        UpdateDisplay(this, new RoutedEventArgs());
         UpdateMode(this, null);
         UpdateCounts();
         SetStatus("未连接");
@@ -159,7 +162,13 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
         }
 
         var open = new NetworkConnection(mode);
-        open.Received += (source, bytes) => LogPacket(false, source, bytes);
+        connectionStream = ++nextStream;
+        open.Received += (source, bytes) => LogPacket(false, source, bytes, mode switch
+        {
+            NetworkMode.Udp => null,
+            NetworkMode.TcpServer => peerStreams[source],
+            _ => connectionStream
+        });
         open.PeerChanged += UpdatePeer;
         open.Ended += error => Dispatcher.BeginInvoke(new Action(() =>
             _ = StopAsync(open, error is null ? "对端已断开" : $"连接中断 · {error.Message}")));
@@ -188,8 +197,17 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
 
     private void UpdatePeer(NetworkPeer peer, bool added)
     {
-        if (added) peers.Add(peer);
-        else peers.Remove(peer);
+        if (added)
+        {
+            peerStreams.Add(peer.ToString(), ++nextStream);
+            peers.Add(peer);
+        }
+        else
+        {
+            if (peerStreams.Remove(peer.ToString(), out long stream))
+                display.EndStream(stream);
+            peers.Remove(peer);
+        }
         if (PeerSelector.SelectedItem is null && peers.Count > 0) PeerSelector.SelectedIndex = 0;
         UpdateControls();
     }
@@ -292,6 +310,9 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
         catch (Exception ex) { status = $"关闭失败 · {ex.Message}"; }
         finally
         {
+            display.EndStream(connectionStream);
+            foreach (long stream in peerStreams.Values) display.EndStream(stream);
+            peerStreams.Clear();
             connection = null;
             sendLifetime?.Dispose();
             sendLifetime = null;
@@ -302,11 +323,11 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
         }
     }
 
-    private void LogPacket(bool sent, string address, byte[] bytes)
+    private void LogPacket(bool sent, string address, byte[] bytes, long? streamId = null)
     {
         if (sent) tx += bytes.Length;
         else rx += bytes.Length;
-        var packet = new Packet(DateTimeOffset.Now, sent, address, bytes);
+        var packet = new NetworkLogPacket(DateTimeOffset.Now, sent, address, bytes, streamId);
         if (!sent && !receiveLogStopping && receiveLog is { } capture && !capture.Append(packet.Time, address, bytes))
         {
             receiveLogOverloaded = true;
@@ -314,13 +335,15 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
         }
         packets.Enqueue(packet);
         loggedBytes += bytes.Length;
-        var line = Format(packet);
-        lines.Add(line);
-        while (packets.Count > MaxLogEntries || (loggedBytes > MaxLogBytes && packets.Count > 1))
+        if (packets.Count > MaxLogEntries || (loggedBytes > MaxLogBytes && packets.Count > 1))
         {
-            loggedBytes -= packets.Dequeue().Bytes.Length;
-            lines.RemoveAt(0);
+            // Trim in batches so steady traffic does not replay the full log for each packet.
+            while (packets.Count > 1 && (packets.Count > MaxLogEntries * 9 / 10 || loggedBytes > MaxLogBytes * 9 / 10))
+                loggedBytes -= packets.Dequeue().Bytes.Length;
+            RebuildDisplay();
         }
+        else
+            display.Append(packet);
         UpdateCounts();
         if (Follow.IsChecked == true && !followPending)
         {
@@ -334,22 +357,32 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
     }
 
     private bool followPending;
-    private string Format(Packet packet) =>
-        $"{(Timestamp.IsChecked == true ? packet.Time.ToString("HH:mm:ss.fff") + "  " : "")}" +
-        $"{(packet.Sent ? "TX →" : "RX ←")} {packet.FromOrTo}  [{packet.Bytes.Length} B]  " +
-        NetworkPayload.Display(packet.Bytes, (NetworkFormat)ReceiveFormat.SelectedIndex);
+    private NetworkFormat DisplayFormat => (NetworkFormat)ReceiveFormat.SelectedIndex;
 
     private void UpdateDisplay(object sender, RoutedEventArgs args)
     {
         if (Log is null || ReceiveFormat is null || Timestamp is null) return;
-        lines.Clear();
-        foreach (var packet in packets) lines.Add(Format(packet));
+        RebuildDisplay();
+    }
+
+    private void RebuildDisplay()
+    {
+        display.Reset(DisplayFormat, Timestamp.IsChecked == true);
+        var endedStreams = new HashSet<long>();
+        foreach (var packet in packets)
+        {
+            display.Append(packet);
+            if (packet.StreamId is { } id && (connection is null || id != connectionStream))
+                endedStreams.Add(id);
+        }
+        endedStreams.ExceptWith(peerStreams.Values);
+        foreach (long id in endedStreams) display.EndStream(id);
     }
 
     private void ClearLog(object sender, RoutedEventArgs args)
     {
         packets.Clear();
-        lines.Clear();
+        display.Reset(DisplayFormat, Timestamp.IsChecked == true);
         loggedBytes = 0;
         ResetCounts(sender, args);
     }
@@ -390,8 +423,7 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
 
         var picker = new OpenFolderDialog { Title = "选择接收日志目录" };
         if (picker.ShowDialog(Window.GetWindow(this)) != true || disposed) return;
-        StartReceiveLog(picker.FolderName, (ReceiveLogRotation)LogRotation.SelectedIndex,
-            (NetworkFormat)ReceiveFormat.SelectedIndex);
+        StartReceiveLog(picker.FolderName, (ReceiveLogRotation)LogRotation.SelectedIndex, DisplayFormat);
     }
 
     private void StartReceiveLog(string directory, ReceiveLogRotation rotation, NetworkFormat format)

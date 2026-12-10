@@ -53,9 +53,20 @@ internal static class NetworkPayload
         }
         else if (format == NetworkFormat.Utf8)
         {
-            foreach (var value in Encoding.UTF8.GetString(bytes))
-                if (char.IsControl(value) || value == '\\') AppendEscaped(result, value);
-                else result.Append(value);
+            // Receive capture is a byte-block log. Keep a reversible record even when
+            // a block begins or ends in the middle of a UTF-8 character.
+            while (!bytes.IsEmpty)
+            {
+                if (Rune.DecodeFromUtf8(bytes, out Rune value, out int length) != System.Buffers.OperationStatus.Done)
+                {
+                    result.Append($"\\x{bytes[0]:X2}");
+                    bytes = bytes[1..];
+                    continue;
+                }
+                if (Rune.IsControl(value) || value.Value == '\\') AppendEscaped(result, (char)value.Value);
+                else result.Append(value.ToString());
+                bytes = bytes[length..];
+            }
         }
         else
         {
@@ -66,6 +77,17 @@ internal static class NetworkPayload
             }
         }
         return result.ToString();
+    }
+
+    public static void AppendText(StringBuilder result, ReadOnlySpan<char> text, NetworkFormat format)
+    {
+        foreach (char value in text)
+        {
+            if ((char.IsControl(value) && value != '\t') || (format == NetworkFormat.Ascii && value > 127))
+                AppendEscaped(result, value);
+            else
+                result.Append(value);
+        }
     }
 
     private static void AppendEscaped(StringBuilder result, char value) => result.Append(value switch

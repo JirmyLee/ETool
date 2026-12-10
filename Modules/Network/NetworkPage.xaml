@@ -280,9 +280,10 @@
                 <TextBlock Text="接收设置" Style="{StaticResource SectionTitle}"/>
                 <DockPanel Style="{StaticResource SettingRow}">
                     <Label Content="显示格式" Width="67" Target="{Binding ElementName=ReceiveFormat}"/>
-                    <ComboBox x:Name="ReceiveFormat" SelectedIndex="0" SelectionChanged="UpdateDisplay">
+                    <ComboBox x:Name="ReceiveFormat" SelectedIndex="2" SelectionChanged="UpdateDisplay">
                         <ComboBoxItem Content="ASCII"/>
                         <ComboBoxItem Content="HEX"/>
+                        <ComboBoxItem Content="UTF-8"/>
                     </ComboBox>
                 </DockPanel>
                 <CheckBox x:Name="Timestamp" Content="显示时间戳" IsChecked="True" Checked="UpdateDisplay" Unchecked="UpdateDisplay"/>
@@ -295,7 +296,8 @@
                         <ComboBoxItem Content="单文件"/>
                     </ComboBox>
                 </DockPanel>
-                <Button x:Name="CaptureButton" Content="保存接收数据…" Click="ToggleReceiveLog" Margin="0,1,0,0"/>
+                <Button x:Name="CaptureButton" Content="保存接收数据…" Click="ToggleReceiveLog" Margin="0,1,0,0"
+                        ToolTip="按收到的字节块保存。导出记录可保存当前日志中的文本行。"/>
                 <TextBlock x:Name="CaptureStatus" Foreground="{StaticResource PaneAccent}" TextWrapping="Wrap" Margin="0,4,0,0">
                     <TextBlock.Style>
                         <Style TargetType="TextBlock">
