@@ -116,9 +116,11 @@ internal sealed class Workspace
         };
         tabs.Add(page, tab);
 
-        if (Layout != SplitLayout.Single && (otherPane || secondary.Tabs.Items.Count == 0 && primary.Tabs.Items.Count > 0))
+        if (Layout == SplitLayout.Single)
+            active = primary;
+        else if (otherPane || secondary.Tabs.Items.Count == 0 && primary.Tabs.Items.Count > 0)
             active = secondary;
-        Attach(page, active, select: true);
+        Attach(page, active);
         UpdatePanes(focus: true);
     }
 
@@ -132,7 +134,7 @@ internal sealed class Workspace
         return false;
     }
 
-    private void Attach(IWorkspacePage page, Pane pane, bool select)
+    private void Attach(IWorkspacePage page, Pane pane)
     {
         updating = true;
         try
@@ -140,7 +142,7 @@ internal sealed class Workspace
             var tab = tabs[page];
             pane.Body.Children.Add(page.View);
             pane.Tabs.Items.Add(tab);
-            if (select) pane.Tabs.SelectedItem = tab;
+            pane.Tabs.SelectedItem = tab;
         }
         finally { updating = false; }
     }
@@ -167,7 +169,7 @@ internal sealed class Workspace
             if (source.Selected is null && source.Tabs.Items.Count > 0) source.Tabs.SelectedIndex = 0;
         }
         finally { updating = false; }
-        Attach(page, destination, select: true);
+        Attach(page, destination);
     }
 
     public void ShowInOtherPane(IWorkspacePage page)
@@ -205,7 +207,7 @@ internal sealed class Workspace
         {
             var companion = primary.Tabs.Items.Cast<TabItem>().Select(tab => (IWorkspacePage)tab.Tag)
                 .FirstOrDefault(page => !ReferenceEquals(page, current));
-            if (companion is not null) Move(companion, secondary);
+            if (companion is not null) Transfer(companion, primary, secondary);
             active = primary;
         }
         UpdatePanes(focus: true);
@@ -280,7 +282,8 @@ internal sealed class Workspace
         }
         finally { updating = false; }
         if (active.Selected is null)
-            active = primary.Selected is not null ? primary : secondary;
+            active = Layout != SplitLayout.Single && primary.Selected is null && secondary.Selected is not null
+                ? secondary : primary;
         if (Layout != SplitLayout.Single && pane.Tabs.Items.Count == 0)
             SetLayout(SplitLayout.Single);
         else

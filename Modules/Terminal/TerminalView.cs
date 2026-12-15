@@ -7,18 +7,21 @@ using MyShell.Workbench;
 
 namespace MyShell.Modules.Terminal;
 
-internal sealed class TerminalView : IDisposable
+internal sealed class TerminalView(string? dataDirectory = null) : IDisposable
 {
     private const string TerminalUrl = "https://terminal.myshell.local/index.html";
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource? writing;
     private int writeId;
     private bool disposed;
+    private bool failed;
     private TerminalBackdrop? backdrop;
     public WebView2 View { get; } = new() { DefaultBackgroundColor = System.Drawing.Color.Black };
     public uint Columns { get; private set; } = 80;
     public uint Rows { get; private set; } = 24;
-    public bool IsReady => !disposed && ready.Task.IsCompletedSuccessfully;
+    public bool IsReady => !disposed && !failed && ready.Task.IsCompletedSuccessfully;
+    public bool Failed => failed;
+    public event Action<string>? RendererFailed;
     public event Action<string, bool>? Input;
     public event Action? Resized;
     public event Action? Focused;
@@ -29,17 +32,18 @@ internal sealed class TerminalView : IDisposable
     {
         var bundledRuntime = await BundledWebViewRuntime.FindAsync();
         if (disposed) return;
+        string settingsRoot = dataDirectory ?? ProfileStore.Default.DirectoryPath;
         var environment = await CoreWebView2Environment.CreateAsync(
             browserExecutableFolder: bundledRuntime,
-            userDataFolder: Path.Combine(ProfileStore.DataDirectory, bundledRuntime is not null ? "WebView2Portable" : "WebView2"));
+            userDataFolder: Path.Combine(settingsRoot, bundledRuntime is not null ? "WebView2Portable" : "WebView2"));
         if (disposed) return;
         await View.EnsureCoreWebView2Async(environment);
         if (disposed) return;
         var core = View.CoreWebView2;
         core.SetVirtualHostNameToFolderMapping("terminal.myshell.local",
             Path.Combine(AppContext.BaseDirectory, "Terminal"), CoreWebView2HostResourceAccessKind.Deny);
-        Directory.CreateDirectory(BackgroundSettings.DirectoryPath);
-        core.SetVirtualHostNameToFolderMapping("background.myshell.local", BackgroundSettings.DirectoryPath,
+        string backgroundDirectory = Directory.CreateDirectory(Path.Combine(settingsRoot, "Backgrounds")).FullName;
+        core.SetVirtualHostNameToFolderMapping("background.myshell.local", backgroundDirectory,
             CoreWebView2HostResourceAccessKind.DenyCors);
         core.Settings.AreDevToolsEnabled = false;
         core.Settings.AreDefaultContextMenusEnabled = false;
@@ -50,34 +54,55 @@ internal sealed class TerminalView : IDisposable
         core.NewWindowRequested += (_, args) => args.Handled = true;
         core.PermissionRequested += (_, args) => args.State = CoreWebView2PermissionState.Deny;
         core.WebMessageReceived += OnMessage;
-        core.ProcessFailed += (_, _) =>
+        core.NavigationCompleted += (_, args) =>
         {
-            var error = new IOException("终端渲染进程已停止，请重新打开标签。");
-            ready.TrySetException(error);
-            writing?.TrySetException(error);
+            if (!args.IsSuccess && !ready.Task.IsCompleted)
+                Fail("无法打开终端页面，请重新打开标签。");
+        };
+        core.ProcessFailed += (_, args) =>
+        {
+            if (args.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited or
+                CoreWebView2ProcessFailedKind.RenderProcessExited or CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+                Fail("终端渲染进程无法继续工作，请重新打开标签。");
         };
         core.Navigate(TerminalUrl);
-        await ready.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        try { await ready.Task.WaitAsync(TimeSpan.FromSeconds(15)); }
+        catch (TimeoutException)
+        {
+            Fail("终端页面初始化超时，请重新打开标签。");
+            await ready.Task;
+        }
+    }
+
+    private void Fail(string message)
+    {
+        if (disposed || failed) return;
+        failed = true;
+        var error = new IOException(message);
+        ready.TrySetException(error);
+        writing?.TrySetException(error);
+        RendererFailed?.Invoke(message);
     }
 
     private void OnMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs args)
     {
-        if (args.Source != TerminalUrl || disposed) return;
+        if (args.Source != TerminalUrl || disposed || failed) return;
         using var json = JsonDocument.Parse(args.WebMessageAsJson);
         var message = json.RootElement;
-        switch (message.GetProperty("type").GetString())
+        string? type = message.GetProperty("type").GetString();
+        switch (type)
         {
             case "ready":
             case "resize":
                 Columns = Math.Clamp(message.GetProperty("cols").GetUInt32(), 2, 1000);
                 Rows = Math.Clamp(message.GetProperty("rows").GetUInt32(), 1, 1000);
-                if (message.GetProperty("type").GetString() == "ready" && ready.TrySetResult())
+                if (type == "ready" && ready.TrySetResult())
                     SendBackdrop();
                 Resized?.Invoke();
                 break;
             case "input":
             case "binary":
-                Input?.Invoke(message.GetProperty("data").GetString() ?? "", message.GetProperty("type").GetString() == "binary");
+                Input?.Invoke(message.GetProperty("data").GetString() ?? "", type == "binary");
                 break;
             case "written":
                 if (message.GetProperty("id").GetInt32() == writeId) writing?.TrySetResult();
@@ -109,7 +134,7 @@ internal sealed class TerminalView : IDisposable
 
     private void Send<T>(T value)
     {
-        if (!disposed && ready.Task.IsCompletedSuccessfully)
+        if (IsReady)
             View.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(value));
     }
 
@@ -134,30 +159,28 @@ internal sealed class TerminalView : IDisposable
         type = "highlights",
         rules = rules.Select(rule => new { pattern = rule.Pattern, regex = rule.Regex, caseSensitive = rule.CaseSensitive, color = rule.Color, background = rule.Background })
     });
-    public void ClearScreen()
-    {
-        View.Focus();
-        Send(new { type = "clear" });
-    }
     public void SetConnected(bool connected) => Send(new { type = "connection", connected });
     public void SetShowTimestamps(bool enabled) => Send(new { type = "timestamps", enabled });
     public void SetBackdrop(TerminalBackdrop? value)
     {
         if (value == backdrop) return;
+        bool changedImage = backdrop?.Url != value?.Url;
         backdrop = value;
-        SendBackdrop();
+        SendBackdrop(changedImage);
     }
 
-    private void SendBackdrop() => Send(new
+    private void SendBackdrop(bool changedImage = true)
     {
-        type = "backdrop",
-        url = backdrop?.Url,
-        opacity = backdrop?.Opacity,
-        width = backdrop?.Width,
-        height = backdrop?.Height,
-        x = backdrop?.X,
-        y = backdrop?.Y
-    });
+        var message = new Dictionary<string, object?>
+        {
+            ["type"] = "backdrop", ["opacity"] = backdrop?.Opacity,
+            ["width"] = backdrop?.Width, ["height"] = backdrop?.Height,
+            ["x"] = backdrop?.X, ["y"] = backdrop?.Y
+        };
+        if (changedImage) message["url"] = backdrop?.Url;
+        Send(message);
+    }
+
     public void ApplySettings(Profile profile)
     {
         Send(new
@@ -176,20 +199,36 @@ internal sealed class TerminalView : IDisposable
         return JsonSerializer.Deserialize<string>(result) ?? throw new IOException("无法读取终端历史。");
     }
 
-    public async Task WriteAsync(string data, bool binary, string timestamp, CancellationToken cancellation)
+    public async Task WriteAsync(IReadOnlyList<TerminalChunk> chunks)
     {
-        if (data.Length == 0 || disposed) return;
+        if (!IsReady) throw new IOException("终端页面未就绪。");
         writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Send(new { type = "output", data, binary, timestamp, id = ++writeId });
-        try { await writing.Task.WaitAsync(TimeSpan.FromSeconds(15), cancellation); }
+        try
+        {
+            Send(new { type = "output", chunks, id = ++writeId });
+            await writing.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        }
+        catch (TimeoutException)
+        {
+            Fail("终端页面写入超时，请重新打开标签。");
+            await writing.Task;
+        }
+        catch (InvalidOperationException)
+        {
+            Fail("终端页面无法接收输出，请重新打开标签。");
+            await writing.Task;
+        }
         finally { writing = null; }
     }
 
     public void Dispose()
     {
+        if (disposed) return;
         disposed = true;
         ready.TrySetCanceled();
         writing?.TrySetCanceled();
         View.Dispose();
     }
 }
+
+internal sealed record TerminalChunk(string Text, string Timestamp);

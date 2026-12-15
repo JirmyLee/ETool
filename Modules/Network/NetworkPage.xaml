@@ -346,7 +346,14 @@
             <ListBox x:Name="Log" Grid.Row="1" Background="{DynamicResource NetworkLogSurface}" BorderBrush="{StaticResource PanelLine}"
                      Foreground="{StaticResource GraphiteText}" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12"
                      ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.VirtualizationMode="Recycling"
-                     AutomationProperties.Name="网络收发记录">
+                     AutomationProperties.Name="网络收发记录" PreviewMouseRightButtonDown="SelectLogRow">
+                <ListBox.ContextMenu>
+                    <ContextMenu Style="{DynamicResource DarkContextMenu}">
+                        <MenuItem Header="复制" InputGestureText="Ctrl+C" Command="ApplicationCommands.Copy"
+                                  CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                  Style="{DynamicResource DarkMenuEntry}"/>
+                    </ContextMenu>
+                </ListBox.ContextMenu>
                 <ListBox.ItemContainerStyle>
                     <Style TargetType="ListBoxItem">
                         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
@@ -372,7 +379,9 @@
                     <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" Padding="6,2"/></DataTemplate>
                 </ListBox.ItemTemplate>
                 <ListBox.InputBindings><KeyBinding Key="C" Modifiers="Control" Command="ApplicationCommands.Copy"/></ListBox.InputBindings>
-                <ListBox.CommandBindings><CommandBinding Command="ApplicationCommands.Copy" Executed="CopyLog"/></ListBox.CommandBindings>
+                <ListBox.CommandBindings>
+                    <CommandBinding Command="ApplicationCommands.Copy" CanExecute="CanCopyLog" Executed="CopyLog"/>
+                </ListBox.CommandBindings>
             </ListBox>
             <GridSplitter Grid.Row="2" Height="6" HorizontalAlignment="Stretch" Background="#202223"
                           ResizeBehavior="PreviousAndNext" AutomationProperties.Name="调整接收区与发送区高度"/>

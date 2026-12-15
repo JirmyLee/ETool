@@ -7,15 +7,17 @@ using MyShell.Workbench;
 
 namespace MyShell.Modules.Transfer;
 
-internal sealed class TransferPage : IWorkspacePage
+internal sealed class TransferPage : IConnectionWorkspacePage
 {
     private readonly Grid root = new();
     private readonly TextBox localPath = new(), remotePath = new();
     private readonly ListView localList = CreateList(), remoteList = CreateList();
+    private readonly Button localUp, remoteUp;
     private readonly TextBlock status = new() { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly ProgressBar progress = new() { Width = 136, Height = 5, Maximum = 100, Margin = new Thickness(8) };
     private readonly Button upload, download, cancel, connect, mkdir, rename, delete;
     private readonly Func<CancellationToken, Task<IRemoteFiles>> open;
+    private readonly string endpoint;
     private string local = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     private string? remote;
     private IRemoteFiles? files;
@@ -24,13 +26,14 @@ internal sealed class TransferPage : IWorkspacePage
     private bool disposed;
     public string Title { get; }
     public FrameworkElement View => root;
-    public bool Connected => files is not null;
+    public bool Connected => files?.IsConnected == true;
     public event Action? Changed;
     public event Action? Focused;
 
-    public TransferPage(string title, Func<CancellationToken, Task<IRemoteFiles>> open)
+    public TransferPage(string title, string endpoint, Func<CancellationToken, Task<IRemoteFiles>> open)
     {
         Title = title;
+        this.endpoint = endpoint;
         this.open = open;
         root.SetResourceReference(Panel.BackgroundProperty, "TransferSurface");
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -38,7 +41,7 @@ internal sealed class TransferPage : IWorkspacePage
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var tools = new WrapPanel { Margin = new Thickness(8, 5, 8, 5) };
         root.Children.Add(tools);
-        connect = AddButton(tools, "连接", Start);
+        connect = AddButton(tools, "连接", ToggleConnection);
         upload = AddButton(tools, "上传 →", () => Transfer(true));
         download = AddButton(tools, "← 下载", () => Transfer(false));
         AddButton(tools, "刷新", () => Run(RefreshAsync));
@@ -55,9 +58,9 @@ internal sealed class TransferPage : IWorkspacePage
         Grid.SetRow(panels, 1);
         root.Children.Add(panels);
         panels.Children.Add(CreatePane("本地", localPath, localList, () => BrowseLocal(localPath.Text),
-            () => BrowseLocal(Directory.GetParent(local)?.FullName ?? local)));
+            () => BrowseLocal(Directory.GetParent(local)?.FullName ?? local), out localUp));
         var right = CreatePane("远程", remotePath, remoteList, () => BrowseRemote(remotePath.Text),
-            () => BrowseRemote(remote is null ? null : remote.TrimEnd('/') + "/.."));
+            () => BrowseRemote(remote is null ? null : remote.TrimEnd('/') + "/.."), out remoteUp);
         Grid.SetColumn(right, 2);
         panels.Children.Add(right);
         var splitter = new GridSplitter { HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -77,6 +80,8 @@ internal sealed class TransferPage : IWorkspacePage
         remoteList.MouseDoubleClick += (_, _) => { if (remoteList.SelectedItem is RemoteEntry { Directory: true } entry) BrowseRemote(entry.Path); };
         root.PreviewGotKeyboardFocus += (_, _) => Focused?.Invoke();
         root.PreviewMouseDown += (_, _) => Focused?.Invoke();
+        localPath.TextChanged += (_, _) => UpdateControls();
+        remotePath.TextChanged += (_, _) => UpdateControls();
         UpdateControls();
     }
 
@@ -93,7 +98,7 @@ internal sealed class TransferPage : IWorkspacePage
         return list;
     }
 
-    private static DockPanel CreatePane(string title, TextBox path, ListView list, Action navigate, Action up)
+    private static DockPanel CreatePane(string title, TextBox path, ListView list, Action navigate, Action up, out Button upButton)
     {
         var pane = new DockPanel();
         var bar = new DockPanel { Margin = new Thickness(5) };
@@ -102,9 +107,9 @@ internal sealed class TransferPage : IWorkspacePage
         var label = new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 8, 0) };
         DockPanel.SetDock(label, Dock.Left);
         bar.Children.Add(label);
-        var button = AddButton(bar, "↑", up);
-        button.ToolTip = "上一级";
-        DockPanel.SetDock(button, Dock.Right);
+        upButton = AddButton(bar, "↑", up);
+        upButton.ToolTip = "上一级";
+        DockPanel.SetDock(upButton, Dock.Right);
         path.KeyDown += (_, args) => { if (args.Key == Key.Enter) navigate(); };
         bar.Children.Add(path);
         pane.Children.Add(list);
@@ -119,12 +124,41 @@ internal sealed class TransferPage : IWorkspacePage
         return button;
     }
 
+    private void ToggleConnection()
+    {
+        if (Connected)
+        {
+            status.Text = CloseConnection() ?? "已断开";
+            status.ToolTip = status.Text;
+        }
+        else
+        {
+            Start();
+        }
+    }
+
+    private string? CloseConnection()
+    {
+        var previous = files;
+        files = null;
+        remote = null;
+        remotePath.Clear();
+        remoteList.ItemsSource = null;
+        string? failure = null;
+        try { previous?.Dispose(); }
+        catch (Exception ex) { failure = ex.Message; }
+        UpdateControls();
+        Changed?.Invoke();
+        return failure;
+    }
+
     public void Start()
     {
-        if (files is not null) return;
+        if (Connected || pending is not null || disposed) return;
+        if (files is not null) CloseConnection();
         Run(async token =>
         {
-            await LoadLocalAsync(local, token);
+            if (localList.ItemsSource is null) await LoadLocalAsync(local, token);
             var opened = await open(token);
             try
             {
@@ -133,11 +167,22 @@ internal sealed class TransferPage : IWorkspacePage
                 files = opened;
                 Changed?.Invoke();
             }
-            catch { opened.Dispose(); throw; }
+            catch
+            {
+                opened.Dispose();
+                RestorePaths();
+                throw;
+            }
         });
     }
 
-    private void Run(Func<CancellationToken, Task> action)
+    private void Run(Func<CancellationToken, Task> action) => Run(async token =>
+    {
+        await action(token);
+        return "就绪";
+    });
+
+    private void Run(Func<CancellationToken, Task<string>> action)
     {
         if (pending is not null || disposed) return;
         var source = new CancellationTokenSource();
@@ -148,13 +193,19 @@ internal sealed class TransferPage : IWorkspacePage
         running = RunCoreAsync(action, source);
     }
 
-    private async Task RunCoreAsync(Func<CancellationToken, Task> action, CancellationTokenSource source)
+    private async Task RunCoreAsync(Func<CancellationToken, Task<string>> action, CancellationTokenSource source)
     {
-        try { await action(source.Token); status.Text = "就绪"; }
+        try { status.Text = await action(source.Token); }
         catch (OperationCanceledException) { status.Text = "已取消"; }
         catch (Exception ex) { status.Text = ex.Message; }
         finally
         {
+            if (files is not null && !Connected)
+            {
+                string? cleanupError = CloseConnection();
+                status.Text += " · 连接已断开，可重新连接。";
+                if (cleanupError is not null) status.Text += " · " + cleanupError;
+            }
             status.ToolTip = status.Text;
             pending = null;
             source.Dispose();
@@ -164,23 +215,45 @@ internal sealed class TransferPage : IWorkspacePage
 
     private void UpdateControls()
     {
-        bool idle = pending is null, ready = idle && files is not null;
-        connect.IsEnabled = idle && files is null;
-        upload.IsEnabled = ready && localList.SelectedItems.OfType<RemoteEntry>().Any(item => !item.Directory);
-        download.IsEnabled = ready && remoteList.SelectedItems.OfType<RemoteEntry>().Any(item => !item.Directory);
-        mkdir.IsEnabled = ready;
-        rename.IsEnabled = ready && remoteList.SelectedItems.Count == 1;
-        delete.IsEnabled = ready && remoteList.SelectedItems.Count == 1 && remoteList.SelectedItem is RemoteEntry { Directory: false };
-        cancel.IsEnabled = !idle;
+        bool idle = !disposed && pending is null, ready = idle && Connected;
+        bool localCurrent = localPath.Text == local;
+        bool remoteCurrent = remote is not null && remotePath.Text == remote;
+        connect.Content = Connected ? "断开" : "连接";
+        connect.IsEnabled = idle;
+        localPath.IsEnabled = localUp.IsEnabled = idle;
+        remotePath.IsEnabled = remoteUp.IsEnabled = ready;
+        upload.IsEnabled = ready && localCurrent && remoteCurrent &&
+            localList.SelectedItems.OfType<RemoteEntry>().Any(item => !item.Directory);
+        download.IsEnabled = ready && localCurrent && remoteCurrent &&
+            remoteList.SelectedItems.OfType<RemoteEntry>().Any(item => !item.Directory);
+        mkdir.IsEnabled = ready && remoteCurrent;
+        rename.IsEnabled = mkdir.IsEnabled && remoteList.SelectedItems.Count == 1;
+        delete.IsEnabled = rename.IsEnabled && remoteList.SelectedItem is RemoteEntry { Directory: false };
+        cancel.IsEnabled = pending is not null && !disposed;
     }
 
-    private void BrowseLocal(string path) => Run(token => LoadLocalAsync(path, token));
+    private void BrowseLocal(string path) => Navigate(token => LoadLocalAsync(path, token));
     private void BrowseRemote(string? path)
     {
-        if (files is { } client && !string.IsNullOrWhiteSpace(path))
-            Run(token => path.Any(char.IsControl)
-                ? Task.FromException(new ArgumentException("远程路径不能包含控制字符。"))
-                : LoadRemoteAsync(client, path, token));
+        if (files is not { } client || string.IsNullOrWhiteSpace(path)) return;
+        Navigate(token =>
+        {
+            if (path.Any(char.IsControl)) throw new ArgumentException("远程路径不能包含控制字符。");
+            string resolved = path.StartsWith('/') || remote is null ? path : remote.TrimEnd('/') + "/" + path;
+            return LoadRemoteAsync(client, resolved, token);
+        });
+    }
+
+    private void Navigate(Func<CancellationToken, Task> action) => Run(async token =>
+    {
+        try { await action(token); }
+        finally { RestorePaths(); }
+    });
+
+    private void RestorePaths()
+    {
+        localPath.Text = local;
+        remotePath.Text = remote ?? "";
     }
 
     private async Task LoadLocalAsync(string path, CancellationToken token)
@@ -192,6 +265,7 @@ internal sealed class TransferPage : IWorkspacePage
             return new RemoteEntry(item.Name, item.FullName, item is DirectoryInfo,
                 item is FileInfo file ? file.Length : 0, item.LastWriteTime);
         }).ToArray(), token);
+        token.ThrowIfCancellationRequested();
         local = full;
         localPath.Text = local;
         localList.ItemsSource = Sort(result);
@@ -204,6 +278,7 @@ internal sealed class TransferPage : IWorkspacePage
     {
         var next = await client.ChangeDirectoryAsync(path, token);
         var entries = await client.ListAsync(next, token);
+        token.ThrowIfCancellationRequested();
         remote = next;
         remotePath.Text = next;
         remoteList.ItemsSource = Sort(entries);
@@ -218,27 +293,42 @@ internal sealed class TransferPage : IWorkspacePage
     private void Transfer(bool uploading)
     {
         var client = files;
-        if (client is null) return;
+        if (client is null || !(uploading ? upload : download).IsEnabled) return;
         var items = (uploading ? localList : remoteList).SelectedItems.OfType<RemoteEntry>().Where(item => !item.Directory).ToArray();
         if (items.Length == 0) return;
         Run(async token =>
         {
-            for (int index = 0; index < items.Length; index++)
+            int transferred = 0;
+            try
             {
-                token.ThrowIfCancellationRequested();
-                var item = items[index];
-                int completed = index;
-                var reporter = new Progress<double>(value =>
+                for (; transferred < items.Length; transferred++)
                 {
-                    if (pending is not null && !disposed && !token.IsCancellationRequested && double.IsFinite(value))
-                        progress.Value = (completed * 100 + Math.Clamp(value, 0, 100)) / items.Length;
-                });
-                status.Text = $"{index + 1}/{items.Length}  {item.Name}";
-                if (uploading) await client.UploadAsync(item.Path, RemoteChild(item.Name), reporter, token);
-                else await DownloadAsync(client, item, reporter, token);
+                    token.ThrowIfCancellationRequested();
+                    var item = items[transferred];
+                    int completed = transferred;
+                    var reporter = new Progress<double>(value =>
+                    {
+                        if (pending?.Token == token && !disposed && !token.IsCancellationRequested && double.IsFinite(value))
+                            progress.Value = (completed * 100 + Math.Clamp(value, 0, 100)) / items.Length;
+                    });
+                    status.Text = $"{transferred + 1}/{items.Length}  {item.Name}";
+                    if (uploading) await client.UploadAsync(item.Path, RemoteChild(item.Name), reporter, token);
+                    else await DownloadAsync(client, item, reporter, token);
+                }
             }
-            await RefreshAsync(token);
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                return $"已取消 · 已完成 {transferred}/{items.Length}";
+            }
+            catch (Exception ex)
+            {
+                return $"已完成 {transferred}/{items.Length} · {ex.Message}";
+            }
+
             progress.Value = 100;
+            try { await RefreshAsync(token); }
+            catch (Exception ex) { return $"已完成 {transferred}/{items.Length} · 刷新失败 · {ex.Message}"; }
+            return $"已完成 {transferred}/{items.Length}";
         });
     }
 
@@ -268,7 +358,7 @@ internal sealed class TransferPage : IWorkspacePage
 
     private void RemoteCommand(string caption, Func<string, CancellationToken, Task> action)
     {
-        if (pending is not null || files is not { } client || Window.GetWindow(root) is not { } owner) return;
+        if (!mkdir.IsEnabled || files is not { } client || Window.GetWindow(root) is not { } owner) return;
         var name = TransferDialog.PromptName(owner, caption);
         if (name is null) return;
         Run(async token => { await action(name, token); await LoadRemoteAsync(client, remote, token); });
@@ -282,8 +372,8 @@ internal sealed class TransferPage : IWorkspacePage
 
     private void Delete()
     {
-        if (pending is not null || files is not { } client || remoteList.SelectedItem is not RemoteEntry { Directory: false } item) return;
-        if (MessageBox.Show(Window.GetWindow(root), $"删除远程文件 {item.Name}？", "删除远程文件",
+        if (!delete.IsEnabled || files is not { } client || remoteList.SelectedItem is not RemoteEntry item) return;
+        if (MessageBox.Show(Window.GetWindow(root), $"确定删除此远程文件？\n\n{endpoint}\n{item.Path}", "删除远程文件",
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         Run(async token => { await client.DeleteFileAsync(item.Path, token); await LoadRemoteAsync(client, remote, token); });
     }
@@ -295,7 +385,6 @@ internal sealed class TransferPage : IWorkspacePage
         disposed = true;
         pending?.Cancel();
         if (running is not null) await running;
-        files?.Dispose();
-        files = null;
+        if (CloseConnection() is { } error) throw new IOException(error);
     }
 }

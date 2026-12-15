@@ -1,11 +1,49 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Text;
 
 namespace MyShell.Modules.Network;
 
 internal sealed record NetworkLogPacket(DateTimeOffset Time, bool Sent, string Address, byte[] Bytes, long? StreamId);
 
-internal sealed class NetworkLogDisplay(ObservableCollection<string> lines, int maxLines)
+internal sealed class NetworkLogRows : ObservableCollection<string>
+{
+    private bool batching;
+
+    public void Batch(Action update)
+    {
+        batching = true;
+        try { update(); }
+        finally
+        {
+            batching = false;
+            OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+            OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+            OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+        }
+    }
+
+    public void RemoveFirst(int count)
+    {
+        // ObservableCollection uses a List<T> for Items. Remove the entire range with one shift.
+        var rows = (List<string>)Items;
+        if (batching) rows.RemoveRange(0, count);
+        else Batch(() => rows.RemoveRange(0, count));
+    }
+
+    protected override void OnPropertyChanged(PropertyChangedEventArgs e)
+    {
+        if (!batching) base.OnPropertyChanged(e);
+    }
+
+    protected override void OnCollectionChanged(NotifyCollectionChangedEventArgs e)
+    {
+        if (!batching) base.OnCollectionChanged(e);
+    }
+}
+
+internal sealed class NetworkLogDisplay(NetworkLogRows lines, int maxLines)
 {
     private const int MaxLineLength = 4096;
     private readonly Dictionary<long, TextStream> streams = new();
@@ -53,6 +91,15 @@ internal sealed class NetworkLogDisplay(ObservableCollection<string> lines, int 
 
         stream.LastPacket = packet;
         AppendBytes(stream, packet, flush: packet.StreamId is null);
+    }
+
+    public void PrimeStream(long id, ReadOnlySpan<byte> prefix)
+    {
+        if (format == NetworkFormat.Hex || prefix.IsEmpty) return;
+        var stream = new TextStream(format);
+        _ = stream.Decoder.Decode(prefix, flush: false);
+        stream.SkipLineFeed = prefix[^1] == (byte)'\r';
+        streams.Add(id, stream);
     }
 
     public void EndStream(long id)
@@ -111,12 +158,13 @@ internal sealed class NetworkLogDisplay(ObservableCollection<string> lines, int 
     private long AddRow(string line)
     {
         long row = firstRow + lines.Count;
-        lines.Add(line);
-        if (lines.Count > maxLines)
+        if (lines.Count >= maxLines)
         {
-            lines.RemoveAt(0);
-            firstRow++;
+            int trim = Math.Max(1, maxLines / 10);
+            lines.RemoveFirst(trim);
+            firstRow += trim;
         }
+        lines.Add(line);
         return row;
     }
 

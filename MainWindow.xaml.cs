@@ -20,20 +20,28 @@ public partial class MainWindow : Window
 {
     private readonly ObservableCollection<Profile> profiles = new();
     private readonly Workspace workspace;
+    private readonly ProfileStore store;
+    private readonly SessionSettings sessionSettings;
+    private string? profilesError, hostKeysError;
     private readonly HashSet<Task> closingPages = new();
     private Dictionary<string, string> hostKeys = new(StringComparer.Ordinal);
     private bool closing;
     private bool allowClose;
     private bool changingRecording;
-    private bool hostKeysLoaded;
+    private bool sessionsLoaded;
+    private string? hostKeysRevision, sessionsRevision;
     private BackgroundSettings background = new();
     private BitmapSource? backgroundImage;
     private string? backgroundUrl;
     private double backgroundOpacity;
     private TerminalSession? Terminal => workspace.Current as TerminalSession;
 
-    public MainWindow()
+    public MainWindow() : this(ProfileStore.Default) { }
+
+    internal MainWindow(ProfileStore store)
     {
+        this.store = store;
+        sessionSettings = new SessionSettings(store);
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         InitializeComponent();
         workspace = new Workspace(Terminals, Pane1, Tabs, PaneBody1, Empty, Pane2, TabsTwo, PaneBody2, EmptyPane,
@@ -42,18 +50,12 @@ public partial class MainWindow : Window
         Profiles.ItemsSource = profiles;
         RefreshProfileActions();
         Refresh();
+        LoadProfiles();
+        LoadHostKeys();
+        Refresh();
         try
         {
-            hostKeys = ProfileStore.Read("host-keys.json", hostKeys);
-            hostKeysLoaded = true;
-            foreach (var profile in ProfileStore.Read("sessions.json", Array.Empty<Profile>()))
-                profiles.Add(profile);
-        }
-        catch (Exception ex) { Report(ex); }
-        RefreshQuickSessions();
-        try
-        {
-            background = BackgroundSettings.Load();
+            background = BackgroundSettings.Load(store);
             var path = background.ImagePath;
             ApplyBackground(path is not null && File.Exists(path) ? BackgroundSettings.Decode(path) : null,
                 background.Image, background.Opacity);
@@ -70,10 +72,7 @@ public partial class MainWindow : Window
     private void OpenNetwork(object sender, RoutedEventArgs e)
     {
         var page = new NetworkPage();
-        page.Changed += () => workspace.SetConnectionState(page, page.Connected);
-        page.Focused += () => workspace.SelectFromView(page);
-        workspace.Add(page);
-        workspace.SetConnectionState(page, false);
+        AttachPage(page);
     }
 
     private void OpenTransfer(object sender, RoutedEventArgs e)
@@ -96,7 +95,7 @@ public partial class MainWindow : Window
 
     private void OpenTransfer(Profile profile, string secret, TransferProtocol protocol)
     {
-        var page = new TransferPage($"{protocol.ToString().ToUpperInvariant()}  {profile.Name}", token => Task.Run<IRemoteFiles>(async () =>
+        var page = new TransferPage($"{protocol.ToString().ToUpperInvariant()}  {profile.Name}", profile.Endpoint, token => Task.Run<IRemoteFiles>(async () =>
         {
             if (protocol != TransferProtocol.Sftp)
                 return await FtpFiles.ConnectAsync(profile, secret, protocol == TransferProtocol.Ftps, token);
@@ -106,12 +105,18 @@ public partial class MainWindow : Window
                 info => new Renci.SshNet.SftpClient(info) { OperationTimeout = TimeSpan.FromSeconds(15) }, token);
             return new SftpFiles(client);
         }, token));
+        AttachPage(page);
+        page.Start();
+    }
+
+    private void AttachPage(IConnectionWorkspacePage page)
+    {
         page.Changed += () => workspace.SetConnectionState(page, page.Connected);
         page.Focused += () => workspace.SelectFromView(page);
         workspace.Add(page);
-        workspace.SetConnectionState(page, false);
-        page.Start();
+        workspace.SetConnectionState(page, page.Connected);
     }
+
     private void ToggleSavedSessions(object sender, RoutedEventArgs e) =>
         SavedSessionsPane.Visibility = ShowSavedSessions.IsChecked ? Visibility.Visible : Visibility.Collapsed;
 
@@ -129,6 +134,8 @@ public partial class MainWindow : Window
         var previousImage = backgroundImage;
         var image = previousImage;
         string? name = previous.Image;
+        byte[]? pendingImage = null;
+        string? previewUrl = null;
         var dialog = new Window
         {
             Owner = this, Title = "全局背景", Width = 390, SizeToContent = SizeToContent.Height,
@@ -164,7 +171,7 @@ public partial class MainWindow : Window
         {
             caption.Text = $"图片不透明度  {slider.Value:0}%";
             slider.IsEnabled = image is not null;
-            ApplyBackground(image, name, (int)slider.Value);
+            ApplyBackground(image, name, (int)slider.Value, previewUrl);
         }
         slider.ValueChanged += (_, _) => Preview();
         browse.Click += (_, _) =>
@@ -175,7 +182,9 @@ public partial class MainWindow : Window
             try
             {
                 var selected = BackgroundSettings.Decode(picker.FileName);
-                name = BackgroundSettings.Import(selected);
+                var encoded = BackgroundSettings.Encode(selected);
+                previewUrl = "data:image/png;base64," + Convert.ToBase64String(encoded);
+                pendingImage = encoded;
                 image = selected;
                 error.Text = "";
                 if (slider.Value == 0) slider.Value = new BackgroundSettings().Opacity;
@@ -187,6 +196,8 @@ public partial class MainWindow : Window
         {
             image = null;
             name = null;
+            pendingImage = null;
+            previewUrl = null;
             slider.Value = new BackgroundSettings().Opacity;
             error.Text = "";
             Preview();
@@ -195,9 +206,11 @@ public partial class MainWindow : Window
         {
             try
             {
-                var selected = new BackgroundSettings(name, (int)slider.Value);
-                selected.Save();
+                var selected = new BackgroundSettings(
+                    pendingImage is null ? name : BackgroundSettings.Import(pendingImage), (int)slider.Value);
+                selected.Save(store);
                 background = selected;
+                ApplyBackground(image, selected.Image, selected.Opacity);
                 dialog.DialogResult = true;
             }
             catch (Exception ex) { error.Text = ex.Message; }
@@ -207,10 +220,10 @@ public partial class MainWindow : Window
             ApplyBackground(previousImage, previous.Image, previous.Opacity);
     }
 
-    private void ApplyBackground(BitmapSource? image, string? name, int opacity)
+    private void ApplyBackground(BitmapSource? image, string? name, int opacity, string? previewUrl = null)
     {
         backgroundImage = image;
-        backgroundUrl = image is not null && name is not null ? $"https://background.myshell.local/{name}" : null;
+        backgroundUrl = previewUrl ?? (image is not null && name is not null ? $"https://background.myshell.local/{name}" : null);
         backgroundOpacity = opacity / 100.0;
         WorkspaceBackground.ImageSource = image;
         WorkspaceBackground.Opacity = backgroundOpacity;
@@ -251,8 +264,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog() != true || dialog.Result is not { } result) return;
         if (dialog.Save)
         {
-            if (!SaveProfiles(profiles.Append(result))) return;
-            Profiles.SelectedItem = result;
+            if (SaveProfiles(profiles.Append(result))) Profiles.SelectedItem = result;
         }
         OpenInPane(result, dialog.Secret, otherPane);
     }
@@ -293,17 +305,88 @@ public partial class MainWindow : Window
     {
         var updated = entries.ToArray();
         var selectedId = (Profiles.SelectedItem as Profile)?.Id;
+        if (!sessionsLoaded)
+        {
+            LoadProfiles();
+            MessageBox.Show(this, sessionsLoaded ? "会话列表已重新载入，请核对后重试。"
+                : $"无法读取会话配置。原文件已保留。\n{sessionSettings.SessionsPath}",
+                "无法保存会话", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
         try
         {
-            ProfileStore.Write("sessions.json", updated);
-            profiles.Clear();
-            foreach (var profile in updated) profiles.Add(profile);
-            Profiles.SelectedItem = updated.FirstOrDefault(profile => profile.Id == selectedId);
-            RefreshQuickSessions();
-            Refresh();
+            sessionsRevision = sessionSettings.SaveProfiles(updated, sessionsRevision);
+            ApplyProfiles(updated, selectedId);
             return true;
         }
-        catch (Exception ex) { Report(ex); return false; }
+        catch (Exception ex)
+        {
+            if (ex is ConfigChangedException) LoadProfiles();
+            MessageBox.Show(this, ex.Message, "无法保存会话", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+    }
+
+    private void RestoreProfiles(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var (backup, currentRevision) = sessionSettings.InspectBackup();
+            if (MessageBox.Show(this, $"从备份恢复 {backup.Length} 条会话？当前配置会另存一份。",
+                "恢复已保存会话", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+                return;
+            sessionSettings.RestoreProfiles(backup, currentRevision);
+            LoadProfiles();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "无法恢复会话", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void LoadProfiles()
+    {
+        sessionsLoaded = false;
+        try
+        {
+            var loaded = sessionSettings.ReadProfiles(out var revision);
+            sessionsRevision = revision;
+            sessionsLoaded = true;
+            profilesError = null;
+            ApplyProfiles(loaded, (Profiles.SelectedItem as Profile)?.Id);
+        }
+        catch (Exception ex)
+        {
+            profilesError = $"无法读取会话配置 {SessionSettings.SessionsFile} · {ex.Message}";
+            Refresh();
+        }
+    }
+
+    private void ApplyProfiles(Profile[] updated, Guid? selectedId)
+    {
+        profiles.Clear();
+        foreach (var profile in updated) profiles.Add(profile);
+        Profiles.SelectedItem = updated.FirstOrDefault(profile => profile.Id == selectedId);
+        RefreshQuickSessions();
+        Refresh();
+    }
+
+    private bool LoadHostKeys()
+    {
+        try
+        {
+            var loaded = sessionSettings.ReadHostKeys(out var revision);
+            hostKeys = loaded;
+            hostKeysRevision = revision;
+            hostKeysError = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            hostKeysError = $"无法读取主机密钥 {SessionSettings.HostKeysFile} · {ex.Message}";
+            Refresh();
+            return false;
+        }
     }
 
     private void ConnectSaved(object sender, RoutedEventArgs e)
@@ -385,7 +468,12 @@ public partial class MainWindow : Window
 
     private bool CheckHost(Profile profile, string algorithm, string fingerprint)
     {
-        if (closing || !hostKeysLoaded) return false;
+        if (closing) return false;
+        if (!LoadHostKeys())
+        {
+            MessageBox.Show(this, hostKeysError, "无法验证主机密钥", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
         string key = $"{algorithm} {fingerprint}";
         if (hostKeys.TryGetValue(profile.KeyIdentity, out string? expected))
         {
@@ -397,15 +485,20 @@ public partial class MainWindow : Window
         if (MessageBox.Show(this, $"{profile.Endpoint}\n\n{algorithm}\nSHA256 指纹　{fingerprint}\n\n请核对服务器指纹。是否信任并保存？",
             "首次连接", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
             return false;
+        if (!LoadHostKeys()) return false;
         if (hostKeys.TryGetValue(profile.KeyIdentity, out expected)) return key == expected;
         try
         {
             var updated = new Dictionary<string, string>(hostKeys) { [profile.KeyIdentity] = key };
-            ProfileStore.Write("host-keys.json", updated);
+            hostKeysRevision = sessionSettings.SaveHostKeys(updated, hostKeysRevision);
             hostKeys = updated;
             return true;
         }
-        catch (Exception ex) { Report(ex); return false; }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "无法保存主机密钥", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
     }
 
     private void Refresh()
@@ -423,7 +516,7 @@ public partial class MainWindow : Window
         SaveSessionButton.ToolTip = terminal is null ? "选中 SSH 或串口终端标签后可保存会话"
             : SaveSessionButton.IsEnabled ? "保存当前会话到会话列表"
             : "当前会话已保存，可在 视图(V) → 已保存会话 中查看";
-        ReconnectButton.IsEnabled = terminal is { InUse: false };
+        ReconnectButton.IsEnabled = terminal is { CanReconnect: true };
         DisconnectButton.IsEnabled = terminal is { InUse: true };
         RecordButton.IsEnabled = !changingRecording && terminal is { Online: true };
         StopLogButton.IsEnabled = terminal is { Recording: true };
@@ -436,7 +529,9 @@ public partial class MainWindow : Window
             ? System.Windows.Media.Color.FromRgb(246, 125, 133) : System.Windows.Media.Color.FromRgb(213, 225, 239));
         RecordButton.ToolTip = terminal is { Recording: true }
             ? terminal.Paused ? "继续写入会话日志" : "暂停写入会话日志" : "保存当前终端文本及后续输出，或从现在起录制原始字节";
-        Status.Text = terminal?.Status ?? "就绪";
+        Status.Text = terminal?.Status ?? profilesError ?? hostKeysError ?? "就绪";
+        Status.ToolTip = string.Join(Environment.NewLine,
+            new[] { Status.Text, profilesError, hostKeysError }.OfType<string>().Distinct());
         Details.Text = terminal is null ? "" : $"{terminal.Profile.Endpoint}  ·  {terminal.Profile.EncodingName}" +
             (terminal.Recording ? terminal.Paused ? "  ·  录制已暂停" : "  ·  正在录制" : "");
         Details.ToolTip = terminal?.LogPath;
@@ -476,14 +571,14 @@ public partial class MainWindow : Window
 
     private void ReconnectShortcut(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.R || Keyboard.Modifiers != ModifierKeys.Control || Terminal is not { InUse: false }) return;
+        if (e.Key != Key.R || Keyboard.Modifiers != ModifierKeys.Control || Terminal is not { CanReconnect: true }) return;
         e.Handled = true;
         if (!e.IsRepeat) ReconnectCurrent();
     }
 
     private void ReconnectCurrent()
     {
-        if (!closing && Terminal is { InUse: false } terminal && Credential(terminal.Profile) is { } secret)
+        if (!closing && Terminal is { CanReconnect: true } terminal && Credential(terminal.Profile) is { } secret)
             terminal.Connect(secret);
     }
 

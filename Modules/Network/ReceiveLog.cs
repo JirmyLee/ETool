@@ -9,29 +9,27 @@ internal enum ReceiveLogRotation { Hourly, Daily, Single }
 
 internal sealed class ReceiveLog
 {
-    private sealed record Entry(DateTimeOffset Time, string Source, byte[] Bytes, long? StreamId, bool EndsStream = false);
+    private sealed record Entry(DateTimeOffset Time, string Source, byte[] Bytes, long? StreamId,
+        bool Peer = false, bool EndsStream = false);
 
     private readonly Channel<Entry> queue = Channel.CreateBounded<Entry>(new BoundedChannelOptions(4096)
     {
         SingleReader = true,
         SingleWriter = true
     });
-    private readonly Task completion;
-    public Task Completion => completion;
+
+    public Task Completion { get; }
     public string DirectoryPath { get; }
 
     public ReceiveLog(string directory, ReceiveLogRotation rotation, NetworkFormat format)
     {
         DirectoryPath = directory;
         var capture = $"RX-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..8]}";
-        completion = Task.Run(() => WriteAsync(capture, rotation, format));
+        Completion = Task.Run(() => WriteAsync(capture, rotation, format));
     }
 
-    public bool Append(DateTimeOffset time, string source, byte[] bytes) =>
-        AppendBlock(time, source, bytes, null);
-
-    public bool AppendBlock(DateTimeOffset time, string source, byte[] bytes, long? streamId) =>
-        queue.Writer.TryWrite(new Entry(time, source, bytes, streamId));
+    public bool AppendBlock(DateTimeOffset time, string source, byte[] bytes, long? streamId, bool peer = false) =>
+        queue.Writer.TryWrite(new Entry(time, source, bytes, streamId, peer));
 
     public bool EndStream(long streamId) =>
         queue.Writer.TryWrite(new Entry(default, "", [], streamId, EndsStream: true));
@@ -39,14 +37,13 @@ internal sealed class ReceiveLog
     public Task StopAsync()
     {
         queue.Writer.TryComplete();
-        return completion;
+        return Completion;
     }
 
     private async Task WriteAsync(string capture, ReceiveLogRotation rotation, NetworkFormat format)
     {
-        StreamWriter? writer = null;
-        string? current = null;
-        var text = format == NetworkFormat.Hex ? null : new CaptureText(format);
+        using var files = new CaptureFiles(DirectoryPath, capture);
+        var streams = new Dictionary<long, CaptureStream>();
         try
         {
             while (await queue.Reader.WaitToReadAsync().ConfigureAwait(false))
@@ -55,125 +52,124 @@ internal sealed class ReceiveLog
                 {
                     if (entry.EndsStream)
                     {
-                        if (text is not null && writer is not null)
-                            await writer.WriteAsync(text.FinishStream(entry.StreamId!.Value)).ConfigureAwait(false);
+                        if (streams.Remove(entry.StreamId!.Value, out var ended))
+                        {
+                            Finish(files, ended);
+                            if (ended.Group.Length > 0) files.Close(ended.Group);
+                        }
                         continue;
                     }
+
                     string suffix = rotation switch
                     {
                         ReceiveLogRotation.Hourly => entry.Time.ToString("_yyyyMMdd-HH'-00'", CultureInfo.InvariantCulture),
                         ReceiveLogRotation.Daily => entry.Time.ToString("_yyyyMMdd", CultureInfo.InvariantCulture),
                         _ => ""
                     };
-                    if (current != suffix)
-                    {
-                        var previous = writer;
-                        writer = null;
-                        if (previous is not null) await previous.DisposeAsync().ConfigureAwait(false);
-                        var path = Path.Combine(DirectoryPath, capture + suffix + ".txt");
-                        var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read,
-                            8192, FileOptions.Asynchronous);
-                        writer = new StreamWriter(stream, new UTF8Encoding(false));
-                        text?.BeginFile();
-                        current = suffix;
-                    }
-                    if (text is not null)
-                        await writer!.WriteAsync(text.Append(entry)).ConfigureAwait(false);
-                    else
+                    if (format == NetworkFormat.Hex)
                     {
                         string stamp = entry.Time.ToString("yyyy-MM-dd HH:mm:ss.fff zzz", CultureInfo.InvariantCulture);
-                        var payload = NetworkPayload.DisplayHex(entry.Bytes);
-                        await writer!.WriteLineAsync($"{stamp}  {entry.Source}  [{entry.Bytes.Length} B]  {payload}")
-                            .ConfigureAwait(false);
+                        files.Open("", suffix).WriteLine($"{stamp}  {entry.Source}  [{entry.Bytes.Length} B]  {NetworkPayload.DisplayHex(entry.Bytes)}");
+                    }
+                    else
+                    {
+                        long? id = entry.StreamId;
+                        if (id is null)
+                        {
+                            var decoder = new NetworkTextDecoder(format);
+                            WriteText(files.Open("", suffix), decoder.Decode(entry.Bytes, flush: true), format);
+                            continue;
+                        }
+                        if (!streams.TryGetValue(id.Value, out var stream))
+                        {
+                            string group = entry.Peer ? $"_peer-{id.Value}-{FileSegment(entry.Source)}" : "";
+                            streams.Add(id.Value, stream = new CaptureStream(format, group));
+                        }
+                        stream.Suffix = suffix;
+                        WriteText(files.Open(stream.Group, suffix), stream.Decoder.Decode(entry.Bytes, flush: false), format);
                     }
                 }
-                if (writer is not null) await writer.FlushAsync().ConfigureAwait(false);
+                files.Flush();
             }
-            if (text is not null && writer is not null)
-                foreach (string remainder in text.Finish())
-                    await writer.WriteAsync(remainder).ConfigureAwait(false);
+
+            foreach (var stream in streams.Values) Finish(files, stream);
         }
-        finally
-        {
-            queue.Writer.TryComplete();
-            if (writer is not null) await writer.DisposeAsync().ConfigureAwait(false);
-        }
+        finally { queue.Writer.TryComplete(); }
     }
 
-    private sealed class CaptureText(NetworkFormat format)
+    private static string FileSegment(string endpoint) =>
+        string.Concat(endpoint.Select(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' ? c : '_'));
+
+    private sealed class CaptureStream(NetworkFormat format, string group)
     {
-        private readonly Dictionary<long, TextStream> streams = new();
-        private long? lastStream;
-        private bool atLineStart = true;
+        public NetworkTextDecoder Decoder { get; } = new(format);
+        public NetworkFormat Format { get; } = format;
+        public string Group { get; } = group;
+        public string Suffix { get; set; } = "";
+    }
 
-        private sealed class TextStream(NetworkFormat format)
+    private static void Finish(CaptureFiles files, CaptureStream stream)
+    {
+        var remaining = stream.Decoder.Decode([], flush: true);
+        if (!remaining.IsEmpty)
+            WriteText(files.Open(stream.Group, stream.Suffix), remaining, stream.Format);
+    }
+
+    private static void WriteText(StreamWriter writer, ReadOnlySpan<char> text, NetworkFormat format)
+    {
+        // Preserve original CR and LF. Escape other control characters in the same way as the display.
+        int start = 0;
+        for (int index = 0; index < text.Length; index++)
         {
-            public NetworkTextDecoder Decoder { get; } = new(format);
-            public bool SkipLineFeed { get; set; }
+            if (!NetworkPayload.ShouldEscape(text[index], format) || text[index] is '\r' or '\n') continue;
+            writer.Write(text[start..index]);
+            writer.Write(NetworkPayload.Escape(text[index]));
+            start = index + 1;
+        }
+        writer.Write(text[start..]);
+    }
+
+    private sealed class CaptureFiles(string directory, string capture) : IDisposable
+    {
+        private readonly Dictionary<string, (string Suffix, StreamWriter Writer)> open = new();
+        private readonly HashSet<StreamWriter> dirty = new();
+
+        public StreamWriter Open(string group, string suffix)
+        {
+            if (!open.TryGetValue(group, out var file) || file.Suffix != suffix)
+            {
+                Close(group);
+                string path = Path.Combine(directory, capture + group + suffix + ".txt");
+                file = (suffix, new StreamWriter(new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read),
+                    new UTF8Encoding(false)));
+                open.Add(group, file);
+            }
+            dirty.Add(file.Writer);
+            return file.Writer;
         }
 
-        public void BeginFile() => atLineStart = true;
-
-        public string Append(Entry entry)
+        public void Flush()
         {
-            if (entry.StreamId is not { } id)
-            {
-                var datagram = new TextStream(format);
-                return Render(datagram, null, datagram.Decoder.Decode(entry.Bytes, flush: true));
-            }
-            if (!streams.TryGetValue(id, out var stream))
-                streams.Add(id, stream = new TextStream(format));
-            return Render(stream, id, stream.Decoder.Decode(entry.Bytes, flush: false));
+            foreach (var writer in dirty) writer.Flush();
+            dirty.Clear();
         }
 
-        public string FinishStream(long id) => streams.Remove(id, out var stream)
-            ? Render(stream, id, stream.Decoder.Decode([], flush: true))
-            : "";
-
-        public IEnumerable<string> Finish()
+        public void Close(string group)
         {
-            foreach (var (id, stream) in streams)
-                yield return Render(stream, id, stream.Decoder.Decode([], flush: true));
+            if (!open.Remove(group, out var file)) return;
+            dirty.Remove(file.Writer);
+            file.Writer.Dispose();
         }
 
-        private string Render(TextStream stream, long? id, ReadOnlySpan<char> chars)
+        public void Dispose()
         {
-            if (chars.IsEmpty) return "";
-            if (stream.SkipLineFeed)
+            Exception? failure = null;
+            foreach (var group in open.Keys.ToArray())
             {
-                stream.SkipLineFeed = false;
-                if (chars[0] == '\n') chars = chars[1..];
-                if (chars.IsEmpty) return "";
+                try { Close(group); }
+                catch (IOException ex) { failure ??= ex; }
             }
-
-            var output = new StringBuilder(chars.Length);
-            if (!atLineStart && lastStream != id)
-                output.AppendLine();
-            lastStream = id;
-
-            while (!chars.IsEmpty)
-            {
-                int newline = chars.IndexOfAny('\r', '\n');
-                int length = newline < 0 ? chars.Length : newline;
-                NetworkPayload.AppendText(output, chars[..length], format);
-                if (newline < 0)
-                {
-                    atLineStart = false;
-                    break;
-                }
-                bool hasCarriageReturn = chars[newline] == '\r';
-                chars = chars[(newline + 1)..];
-                if (hasCarriageReturn && !chars.IsEmpty && chars[0] == '\n') chars = chars[1..];
-                else if (hasCarriageReturn && chars.IsEmpty) stream.SkipLineFeed = true;
-                output.AppendLine();
-                atLineStart = true;
-            }
-            if (id is null && !atLineStart)
-            {
-                output.AppendLine();
-                atLineStart = true;
-            }
-            return output.ToString();
+            if (failure is not null) throw failure;
         }
     }
 }

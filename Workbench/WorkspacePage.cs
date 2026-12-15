@@ -8,3 +8,10 @@ internal interface IWorkspacePage : IAsyncDisposable
     FrameworkElement View { get; }
     void Activate();
 }
+
+internal interface IConnectionWorkspacePage : IWorkspacePage
+{
+    bool Connected { get; }
+    event Action? Changed;
+    event Action? Focused;
+}

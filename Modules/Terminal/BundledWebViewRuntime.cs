@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
+using MyShell.Workbench;
 
 namespace MyShell.Modules.Terminal;
 
@@ -23,7 +24,7 @@ internal static class BundledWebViewRuntime
             if (cachedPath is not null && IsRuntime(cachedPath)) return cachedPath;
             using var input = File.OpenRead(archive);
             string hash = Convert.ToHexString(await SHA256.HashDataAsync(input));
-            string cacheRoot = Path.Combine(ProfileStore.DataDirectory, "WebView2FixedRuntime");
+            string cacheRoot = Path.Combine(ProfileStore.Default.DirectoryPath, "WebView2FixedRuntime");
             string destination = Path.Combine(cacheRoot, hash);
             if (!IsRuntime(destination))
                 await ExtractAsync(archive, destination);

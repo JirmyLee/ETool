@@ -1,3 +1,4 @@
+using SerialPorts = MyShell.Modules.Serial.SerialDevice;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.IO.Ports;
@@ -6,6 +7,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using MyShell.Modules.Terminal;
@@ -13,14 +15,14 @@ using MyShell.Workbench;
 
 namespace MyShell.Modules.Network;
 
-internal partial class NetworkPage : UserControl, IWorkspacePage
+internal partial class NetworkPage : UserControl, IConnectionWorkspacePage
 {
     private const int MaxLogEntries = 20000;
     private const int MaxLogBytes = 1024 * 1024;
     private readonly DispatcherTimer autoTimer = new();
     private readonly ObservableCollection<NetworkPeer> peers = new();
-    private readonly ObservableCollection<string> lines = new();
-    private readonly Queue<NetworkLogPacket> packets = new();
+    private readonly NetworkLogRows lines = new();
+    private readonly NetworkLogHistory history = new(MaxLogEntries, MaxLogBytes);
     private readonly NetworkLogDisplay display;
     private readonly Dictionary<string, long> peerStreams = new();
     private NetworkConnection? connection;
@@ -31,14 +33,15 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
     private Task? receiveLogWork;
     private bool receiveLogStopping, receiveLogOverloaded;
     private bool ready, disposed;
-    private long tx, rx, nextStream, connectionStream;
-    private int loggedBytes;
+    private long tx, rx, skippedSends, nextStream, connectionStream;
+    private ScrollViewer? logScroll;
 
     public NetworkPage()
     {
         display = new NetworkLogDisplay(lines, MaxLogEntries);
         InitializeComponent();
         Log.ItemsSource = lines;
+        Log.Loaded += (_, _) => logScroll = FindScrollViewer(Log);
         PeerSelector.ItemsSource = peers;
         SerialBaud.ItemsSource = Profile.BaudRatePresets;
         SerialBaud.SelectedItem = 115200;
@@ -52,7 +55,7 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
         SerialFlow.SelectedItem = Handshake.None;
         RefreshPorts(this, new RoutedEventArgs());
         Protocol.SelectedIndex = (int)NetworkMode.Serial;
-        autoTimer.Tick += (_, _) => TrySend();
+        autoTimer.Tick += (_, _) => TrySend(automatic: true);
         PreviewGotKeyboardFocus += (_, _) => Focused?.Invoke();
         PreviewMouseDown += (_, _) => Focused?.Invoke();
         UpdateDisplay(this, new RoutedEventArgs());
@@ -84,9 +87,7 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
         string selected = SerialDevice.Text;
         try
         {
-            var ports = SerialPort.GetPortNames()
-                .OrderBy(port => port.Length > 3 && int.TryParse(port.AsSpan(3), out int number) ? number : int.MaxValue)
-                .ToArray();
+            var ports = SerialPorts.List();
             if (SerialDevice.ItemsSource is IEnumerable<string> current && current.SequenceEqual(ports)) return;
             SerialDevice.ItemsSource = ports;
             SerialDevice.Text = string.IsNullOrEmpty(selected) && ports.Length == 1 ? ports[0] : selected;
@@ -114,7 +115,7 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
             NetworkMode.TcpServer => "停止监听", NetworkMode.Serial => "关闭串口", _ => "断开"
         } : "取消";
         bool canSend = ready && (Mode != NetworkMode.TcpServer || PeerSelector.SelectedItem is NetworkPeer);
-        SendButton.IsEnabled = canSend;
+        SendButton.IsEnabled = canSend && sendWork is not { IsCompleted: false };
         AutoButton.IsEnabled = canSend || autoTimer.IsEnabled;
     }
 
@@ -144,10 +145,8 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
         Profile? serialProfile = null;
         if (mode == NetworkMode.Serial)
         {
-            string port = SerialDevice.Text.Trim().ToUpperInvariant();
-            if (!port.StartsWith("COM", StringComparison.Ordinal) ||
-                !int.TryParse(port.AsSpan(3), System.Globalization.NumberStyles.None, null, out int number) || number < 1 ||
-                !int.TryParse(SerialBaud.Text, out int baud) || baud < 1)
+            string? port = SerialPorts.Normalize(SerialDevice.Text);
+            if (port is null || !int.TryParse(SerialBaud.Text, out int baud) || baud < 1)
             {
                 SetStatus("请选择有效的 COM 端口并输入正整数波特率。");
                 return;
@@ -168,7 +167,7 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
             NetworkMode.Udp => null,
             NetworkMode.TcpServer => peerStreams[source],
             _ => connectionStream
-        });
+        }, peer: mode == NetworkMode.TcpServer);
         open.PeerChanged += UpdatePeer;
         open.Ended += error => Dispatcher.BeginInvoke(new Action(() =>
             _ = StopAsync(open, error is null ? "对端已断开" : $"连接中断 · {error.Message}")));
@@ -243,12 +242,23 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
         autoTimer.Start();
         AutoButton.Content = "停止自动发送";
         Interval.IsEnabled = false;
-        TrySend();
+        skippedSends = 0;
+        TrySend(automatic: true);
     }
 
-    private void TrySend()
+    private void TrySend(bool automatic = false)
     {
-        if (!ready || connection is not { } open || sendWork is { IsCompleted: false }) return;
+        if (!ready || connection is not { } open) return;
+        if (sendWork is { IsCompleted: false })
+        {
+            if (automatic)
+            {
+                skippedSends++;
+                UpdateCounts();
+            }
+            else SetStatus("上一次发送尚未完成。");
+            return;
+        }
         var peer = PeerSelector.SelectedItem as NetworkPeer;
         var host = TargetHost.Text.Trim();
         var port = 0;
@@ -260,6 +270,7 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
                 throw new FormatException("请选择已连接的客户端。");
             var bytes = NetworkPayload.Parse(SendInput.Text, (NetworkFormat)SendFormat.SelectedIndex, Newline.IsChecked == true);
             sendWork = SendAsync(open, peer, host, port, bytes, sendLifetime!.Token);
+            UpdateControls();
         }
         catch (FormatException ex) { StopAuto(); SetStatus(ex.Message); }
     }
@@ -267,8 +278,10 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
     private async Task SendAsync(NetworkConnection open, NetworkPeer? peer, string host, int port, byte[] bytes,
         CancellationToken token)
     {
+        await Task.Yield();
         try
         {
+            token.ThrowIfCancellationRequested();
             var destination = await open.SendAsync(bytes, peer, host, port, token);
             if (connection == open) LogPacket(true, destination, bytes);
         }
@@ -277,6 +290,11 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
             if (connection != open || token.IsCancellationRequested) return;
             StopAuto();
             SetStatus($"发送失败 · {ex.Message}");
+        }
+        finally
+        {
+            sendWork = null;
+            UpdateControls();
         }
     }
 
@@ -305,7 +323,7 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
         try
         {
             await open.DisposeAsync();
-            if (sendWork is not null) await sendWork;
+            if (sendWork is { } sending) await sending;
         }
         catch (Exception ex) { status = $"关闭失败 · {ex.Message}"; }
         finally
@@ -323,38 +341,46 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
         }
     }
 
-    private void LogPacket(bool sent, string address, byte[] bytes, long? streamId = null)
+    private void LogPacket(bool sent, string address, byte[] bytes, long? streamId = null, bool peer = false)
     {
         if (sent) tx += bytes.Length;
         else rx += bytes.Length;
         var packet = new NetworkLogPacket(DateTimeOffset.Now, sent, address, bytes, streamId);
-        if (!sent && !receiveLogStopping && receiveLog is { } capture && !capture.AppendBlock(packet.Time, address, bytes, streamId))
+        if (!sent && !receiveLogStopping && receiveLog is { } capture && !capture.AppendBlock(packet.Time, address, bytes, streamId, peer))
             StopOverloadedReceiveLog(capture);
-        packets.Enqueue(packet);
-        loggedBytes += bytes.Length;
-        if (packets.Count > MaxLogEntries || (loggedBytes > MaxLogBytes && packets.Count > 1))
-        {
-            // Trim in batches so steady traffic does not replay the full log for each packet.
-            while (packets.Count > 1 && (packets.Count > MaxLogEntries * 9 / 10 || loggedBytes > MaxLogBytes * 9 / 10))
-                loggedBytes -= packets.Dequeue().Bytes.Length;
-            RebuildDisplay();
-        }
-        else
-            display.Append(packet);
+        history.Append(packet);
+        display.Append(packet);
         UpdateCounts();
+        ScheduleFollow();
+    }
+
+    private void ScheduleFollow()
+    {
         if (Follow.IsChecked == true && !followPending)
         {
             followPending = true;
             Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
             {
                 followPending = false;
-                if (!disposed && lines.Count > 0) Log.ScrollIntoView(lines[^1]);
+                if (!disposed && Follow.IsChecked == true) logScroll?.ScrollToEnd();
             }));
         }
     }
 
+    private static ScrollViewer? FindScrollViewer(DependencyObject parent)
+    {
+        int children = VisualTreeHelper.GetChildrenCount(parent);
+        for (int i = 0; i < children; i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if ((child as ScrollViewer ?? FindScrollViewer(child)) is { } scroll) return scroll;
+        }
+        return null;
+    }
+
     private void EndStream(long streamId)
     {
+        history.EndStream(streamId);
         display.EndStream(streamId);
         if (!receiveLogStopping && receiveLog is { } capture && !capture.EndStream(streamId))
             StopOverloadedReceiveLog(capture);
@@ -375,39 +401,48 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
         RebuildDisplay();
     }
 
-    private void RebuildDisplay()
+    private void RebuildDisplay() => lines.Batch(() =>
     {
         display.Reset(DisplayFormat, Timestamp.IsChecked == true);
-        var endedStreams = new HashSet<long>();
-        foreach (var packet in packets)
-        {
-            display.Append(packet);
-            if (packet.StreamId is { } id && (connection is null || id != connectionStream))
-                endedStreams.Add(id);
-        }
-        endedStreams.ExceptWith(peerStreams.Values);
-        foreach (long id in endedStreams) display.EndStream(id);
-    }
+        history.Replay(display);
+        ScheduleFollow();
+    });
 
     private void ClearLog(object sender, RoutedEventArgs args)
     {
-        packets.Clear();
+        history.Clear();
         display.Reset(DisplayFormat, Timestamp.IsChecked == true);
-        loggedBytes = 0;
         ResetCounts(sender, args);
     }
 
     private void ResetCounts(object sender, RoutedEventArgs args)
     {
-        tx = rx = 0;
+        tx = rx = skippedSends = 0;
         UpdateCounts();
+    }
+
+    private void SelectLogRow(object sender, MouseButtonEventArgs args)
+    {
+        if (args.OriginalSource is DependencyObject source &&
+            ItemsControl.ContainerFromElement(Log, source) is ListBoxItem row)
+        {
+            row.IsSelected = true;
+            row.Focus();
+        }
+    }
+
+    private void CanCopyLog(object sender, CanExecuteRoutedEventArgs args)
+    {
+        args.CanExecute = Log.SelectedItem is string { Length: > 0 };
+        args.Handled = true;
     }
 
     private void CopyLog(object sender, ExecutedRoutedEventArgs args)
     {
-        if (Log.SelectedItem is not string line) return;
+        args.Handled = true;
+        if (Log.SelectedItem is not string { Length: > 0 } line) return;
         try { Clipboard.SetText(line); }
-        catch (System.Runtime.InteropServices.COMException ex) { SetStatus(ex.Message); }
+        catch (System.Runtime.InteropServices.ExternalException ex) { SetStatus($"复制失败 · {ex.Message}"); }
     }
 
     private async void ExportLog(object sender, RoutedEventArgs args)
@@ -461,7 +496,7 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
         {
             await capture.Completion;
             SetCaptureStatus(receiveLogOverloaded
-                ? $"写入队列已满，自动保存已停止 · {capture.DirectoryPath}"
+                ? $"写入队列已满，部分接收数据未保存 · {capture.DirectoryPath}"
                 : $"已停止保存 · {capture.DirectoryPath}");
         }
         catch (Exception ex) { SetCaptureStatus($"保存失败 · {ex.Message}"); }
@@ -480,7 +515,8 @@ internal partial class NetworkPage : UserControl, IWorkspacePage
         CaptureStatus.ToolTip = status;
     }
 
-    private void UpdateCounts() => Counts.Text = $"接收 {rx:N0} B   发送 {tx:N0} B";
+    private void UpdateCounts() => Counts.Text = $"接收 {rx:N0} B   发送 {tx:N0} B" +
+        (skippedSends > 0 ? $"   自动发送跳过 {skippedSends:N0} 次" : "");
     private void SetStatus(string value)
     {
         ConnectionStatus.Text = value;

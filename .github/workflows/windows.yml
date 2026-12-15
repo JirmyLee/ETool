@@ -1,0 +1,41 @@
+name: Windows build and regression
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node --check Terminal/terminal.js
+      - run: node --check Terminal/highlights.js
+      - run: dotnet run --project tests/ETool.Regression -c Release
+      - run: dotnet publish MyShell.csproj -c Release
+      - shell: pwsh
+        run: |
+          $required = @(
+            'ETool.exe',
+            'LICENSE',
+            'Licenses/FluentFTP/LICENSE.TXT',
+            'Licenses/SSH.NET-LICENSE.txt',
+            'Terminal/vendor/xterm.js',
+            'Terminal/fonts/DejaVuSansMono.ttf'
+          )
+          foreach ($file in $required) {
+            if (!(Test-Path -LiteralPath (Join-Path 'bin/Publish' $file))) {
+              throw "Missing publish file: $file"
+            }
+          }

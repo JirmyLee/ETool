@@ -5,6 +5,7 @@
     <AssemblyName>ETool</AssemblyName>
     <RootNamespace>MyShell</RootNamespace>
     <Product>ETool</Product>
+    <Version>1.1.0</Version>
     <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -24,6 +25,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Remove="tests/**/*.cs" />
+    <InternalsVisibleTo Include="ETool.Regression" />
+    <None Update="LICENSE;Licenses/*" CopyToPublishDirectory="PreserveNewest" />
     <Resource Include="Assets/ETool.ico;Assets/SerialBlueprint.png;Assets/GraphiteGrid.png" />
     <None Update="Assets/ETool.ico" Link="ETool.ico" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Terminal/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
@@ -37,5 +41,27 @@
   </ItemGroup>
   <Target Name="CheckTerminalAssets" BeforeTargets="PrepareForBuild" Condition="!Exists('node_modules/@xterm/xterm/lib/xterm.js') Or !Exists('node_modules/@xterm/addon-fit/lib/addon-fit.js') Or !Exists('node_modules/@xterm/addon-search/lib/addon-search.js')">
     <Error Text="Run npm ci before building ETool." />
+  </Target>
+  <Target Name="IncludeDependencyLicenses" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <_PublishedPackage Include="@(ResolvedFileToPublish)"
+                         Condition="'%(ResolvedFileToPublish.NuGetPackageId)' != ''" />
+      <_PublishedPackageRoot Include="@(_PublishedPackage->'$(NuGetPackageRoot)%(NuGetPackageId)/%(NuGetPackageVersion)')" />
+    </ItemGroup>
+    <RemoveDuplicates Inputs="@(_PublishedPackageRoot)">
+      <Output TaskParameter="Filtered" ItemName="_UniquePublishedPackageRoot" />
+    </RemoveDuplicates>
+    <CreateItem Include="%(_UniquePublishedPackageRoot.Identity)/LICENSE*;
+                         %(_UniquePublishedPackageRoot.Identity)/NOTICE*;
+                         %(_UniquePublishedPackageRoot.Identity)/THIRD-PARTY-NOTICES*"
+                AdditionalMetadata="Dependency=%(_UniquePublishedPackageRoot.NuGetPackageId)">
+      <Output TaskParameter="Include" ItemName="_PackageLicense" />
+    </CreateItem>
+    <ItemGroup>
+      <ResolvedFileToPublish Include="@(_PackageLicense)">
+        <RelativePath>Licenses/%(_PackageLicense.Dependency)/%(_PackageLicense.Filename)%(_PackageLicense.Extension)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+    </ItemGroup>
   </Target>
 </Project>

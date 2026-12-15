@@ -340,6 +340,7 @@
                             </MenuItem.Icon>
                             <MenuItem x:Name="ShowSavedSessions" Header="已保存会话" IsCheckable="True"
                                       Style="{StaticResource DarkMenuEntry}" Click="ToggleSavedSessions"/>
+                            <MenuItem Header="恢复会话备份…" Style="{StaticResource DarkMenuEntry}" Click="RestoreProfiles"/>
                             <MenuItem Header="背景设置…" Style="{StaticResource DarkMenuEntry}" Click="ConfigureBackground"/>
                             <MenuItem x:Name="SinglePane" Header="单窗口" IsCheckable="True" Style="{StaticResource DarkMenuEntry}" Click="ChangeLayout"/>
                             <MenuItem x:Name="SplitLeftRight" Header="垂直分割（左右）" IsCheckable="True" Style="{StaticResource DarkMenuEntry}" Click="ChangeLayout"/>

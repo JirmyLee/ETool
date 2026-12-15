@@ -1,3 +1,4 @@
+using MyShell.Modules.Serial;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -9,21 +10,31 @@ namespace MyShell.Modules.Terminal;
 
 internal sealed class TerminalSession : IWorkspacePage
 {
-    private readonly TerminalView terminal = new();
+    private const int ReadBlockSize = 16 * 1024;
+    private const int OutputQueueCapacity = 64;
+    private const int OutputBatchSize = 8;
+    private sealed record Incoming(byte[] Bytes, string Timestamp);
+    private sealed record InputChunk(byte[] Bytes, string? Echo);
+    private sealed record TerminalSize(uint Cols, uint Rows);
+
+    private readonly TerminalView terminal;
     private readonly Func<string, string, bool> trust;
     private readonly Func<string, string?> prompt;
     private readonly SessionLog log = new();
+    private readonly HashSet<string> loggedTextPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim outputGate = new(1, 1);
     private Task? initialization;
     private CancellationTokenSource? lifetime;
     private Task? running;
-    private Channel<byte[]>? outgoing;
-    private (uint Cols, uint Rows) size = (80, 24);
+    private Channel<InputChunk>? outgoing;
+    private TerminalSize size = new(80, 24);
+    private string? rendererError;
     private bool disposed;
     public Profile Profile { get; private set; }
     public string Title => Profile.Display;
     public FrameworkElement View => terminal.View;
     public bool ViewReady => terminal.IsReady;
+    public bool CanReconnect => !InUse && !terminal.Failed;
     public bool ShowTimestamps { get; private set; }
     public bool InUse => lifetime is not null;
     public bool Online { get; private set; }
@@ -37,8 +48,10 @@ internal sealed class TerminalSession : IWorkspacePage
     public event Action? ReconnectRequested;
     public event Action<HighlightRule[]>? HighlightRulesChanged;
 
-    public TerminalSession(Profile profile, Func<string, string, bool> trust, Func<string, string?> prompt)
+    public TerminalSession(Profile profile, Func<string, string, bool> trust, Func<string, string?> prompt,
+        string? dataDirectory = null)
     {
+        terminal = new TerminalView(dataDirectory);
         Profile = profile;
         this.trust = trust;
         this.prompt = prompt;
@@ -46,7 +59,13 @@ internal sealed class TerminalSession : IWorkspacePage
         terminal.Focused += () => Focused?.Invoke();
         terminal.ReconnectRequested += () => ReconnectRequested?.Invoke();
         terminal.HighlightRulesChanged += rules => HighlightRulesChanged?.Invoke(rules);
-        terminal.Resized += () => size = (terminal.Columns, terminal.Rows);
+        terminal.Resized += () => Volatile.Write(ref size, new TerminalSize(terminal.Columns, terminal.Rows));
+        terminal.RendererFailed += message =>
+        {
+            rendererError = message;
+            lifetime?.Cancel();
+            Update(message);
+        };
     }
 
     public void Activate() => terminal.Activate();
@@ -63,11 +82,10 @@ internal sealed class TerminalSession : IWorkspacePage
         Profile = Profile with { HighlightRules = rules };
         terminal.SetHighlightRules(rules);
     }
-    public void ClearScreen() => terminal.ClearScreen();
 
     public void Connect(string secret)
     {
-        if (InUse || disposed) return;
+        if (!CanReconnect || disposed) return;
         lifetime = new CancellationTokenSource();
         running = RunAsync(secret, lifetime);
     }
@@ -78,6 +96,7 @@ internal sealed class TerminalSession : IWorkspacePage
         string end = "连接已关闭";
         ITerminalTransport? transport = null;
         Task? read = null;
+        Task? output = null;
         Task? writes = null;
         string? logError = null;
         try
@@ -88,9 +107,8 @@ internal sealed class TerminalSession : IWorkspacePage
             try { await initialization.WaitAsync(cancellation); }
             catch when (initialization.IsFaulted) { initialization = null; throw; }
             Update("正在连接…");
-            Changed?.Invoke();
             terminal.ApplySettings(Profile);
-            var initialSize = size;
+            var initialSize = Volatile.Read(ref size);
             transport = await Task.Run<ITerminalTransport>(async () =>
                 Profile.Kind == ConnectionKind.Ssh
                     ? await SshTransport.OpenAsync(Profile, secret, trust, prompt, initialSize.Cols, initialSize.Rows, cancellation)
@@ -98,18 +116,25 @@ internal sealed class TerminalSession : IWorkspacePage
             cancellation.ThrowIfCancellationRequested();
             if (!Recording && Profile.AutoLog.Length > 0)
             {
-                try { await log.StartAsync(Profile.AutoLog); }
+                try { await StartLogFileAsync(Profile.AutoLog, includeHistory: false); }
                 catch (Exception ex) { logError = "自动录制失败 · " + ex.Message; }
             }
-            outgoing = Channel.CreateBounded<byte[]>(128);
+            cancellation.ThrowIfCancellationRequested();
+            outgoing = Channel.CreateBounded<InputChunk>(128);
             var drain = outgoing.Reader;
             writes = Task.Run(() => WriteInputAsync(transport, drain, cancellation));
             Online = true;
             if (Profile.Kind == ConnectionKind.Ssh) TransferCredential = secret;
             terminal.SetConnected(true);
             Update(logError ?? "已连接");
-            read = ReadOutputAsync(transport, cancellation);
-            var finished = await Task.WhenAny(read, writes);
+            var incoming = Channel.CreateBounded<Incoming>(new BoundedChannelOptions(OutputQueueCapacity)
+            {
+                SingleReader = true,
+                SingleWriter = true
+            });
+            read = Task.Run(() => ReadDeviceAsync(transport, incoming.Writer, cancellation));
+            output = ConsumeOutputAsync(incoming.Reader, Profile.GetEncoding(), source);
+            var finished = await Task.WhenAny(output, writes);
             await finished;
         }
         catch (OperationCanceledException) { end = "已断开"; }
@@ -137,6 +162,10 @@ internal sealed class TerminalSession : IWorkspacePage
                 await AwaitStoppedAsync(read);
                 await AwaitStoppedAsync(writes);
             }
+            try { if (output is not null) await output; }
+            catch (Exception ex) when (end == "连接已关闭") { end = ex.Message; }
+            catch (Exception) { }
+            if (rendererError is not null) end = rendererError;
             try { await log.StopAsync(); }
             catch (Exception ex) { end += " · 日志关闭失败 · " + ex.Message; }
             source.Dispose();
@@ -153,37 +182,78 @@ internal sealed class TerminalSession : IWorkspacePage
         catch (Exception) { }
     }
 
-    private async Task ReadOutputAsync(ITerminalTransport transport, CancellationToken cancellation)
+    private static async Task ReadDeviceAsync(ITerminalTransport transport, ChannelWriter<Incoming> output,
+        CancellationToken cancellation)
     {
-        var encoding = Profile.GetEncoding();
-        var decoder = encoding.GetDecoder();
-        bool utf8 = encoding.CodePage == Encoding.UTF8.CodePage;
-        var buffer = new byte[16384];
-        var chars = new char[encoding.GetMaxCharCount(buffer.Length)];
+        Exception? failure = null;
+        var buffer = new byte[ReadBlockSize];
         try
         {
-            while (true)
+            while (await output.WaitToWriteAsync(cancellation).ConfigureAwait(false))
             {
                 cancellation.ThrowIfCancellationRequested();
                 int count;
                 try
                 {
                     count = transport is SerialTransport serial
-                        ? await Task.Run(() => serial.Read(buffer), cancellation)
-                        : await transport.Stream.ReadAsync(buffer.AsMemory(), cancellation);
+                        ? serial.Read(buffer)
+                        : await transport.Stream.ReadAsync(buffer.AsMemory(), cancellation).ConfigureAwait(false);
                 }
                 catch (TimeoutException) when (transport is SerialTransport) { continue; }
                 if (count == 0) break;
+                // The single producer reserved capacity before reading, so queued output can drain on disconnect.
+                output.TryWrite(new Incoming(buffer.AsSpan(0, count).ToArray(), CurrentTimestamp()));
+            }
+        }
+        catch (Exception) when (cancellation.IsCancellationRequested) { }
+        catch (Exception ex) { failure = ex; }
+        finally { output.TryComplete(failure); }
+    }
 
-                string timestamp = CurrentTimestamp();
-                string text = new(chars, 0, decoder.GetChars(buffer, 0, count, chars, 0));
-                await outputGate.WaitAsync();
+    private async Task ConsumeOutputAsync(ChannelReader<Incoming> input, Encoding encoding, CancellationTokenSource source)
+    {
+        var decoder = encoding.GetDecoder();
+        var chars = new char[encoding.GetMaxCharCount(ReadBlockSize)];
+        var batch = new List<LoggedOutput>(OutputBatchSize);
+
+        async Task PublishAsync()
+        {
+            await outputGate.WaitAsync();
+            try
+            {
+                var chunks = batch.Where(item => item.Text.Length > 0)
+                    .Select(item => new TerminalChunk(item.Text, item.Timestamp)).ToArray();
+                var logWrite = AppendLogAsync(batch);
                 try
                 {
-                    await AppendLogAsync(buffer.AsMemory(0, count), text, timestamp);
-                    await terminal.WriteAsync(utf8 ? Convert.ToBase64String(buffer, 0, count) : text, utf8, timestamp, cancellation);
+                    if (chunks.Length > 0 && terminal.IsReady)
+                        await terminal.WriteAsync(chunks);
                 }
-                finally { outputGate.Release(); }
+                catch (Exception ex)
+                {
+                    rendererError ??= ex.Message;
+                    source.Cancel();
+                    Update(rendererError);
+                }
+                finally { await logWrite; }
+            }
+            finally
+            {
+                batch.Clear();
+                outputGate.Release();
+            }
+        }
+
+        try
+        {
+            while (await input.WaitToReadAsync())
+            {
+                while (batch.Count < OutputBatchSize && input.TryRead(out var packet))
+                {
+                    string decoded = new(chars, 0, decoder.GetChars(packet.Bytes, 0, packet.Bytes.Length, chars, 0));
+                    batch.Add(new LoggedOutput(packet.Bytes, decoded, packet.Timestamp));
+                }
+                await PublishAsync();
             }
         }
         finally
@@ -191,35 +261,28 @@ internal sealed class TerminalSession : IWorkspacePage
             string remaining = new(chars, 0, decoder.GetChars([], 0, 0, chars, 0, flush: true));
             if (remaining.Length > 0)
             {
-                await outputGate.WaitAsync();
-                try
-                {
-                    string timestamp = CurrentTimestamp();
-                    await AppendLogAsync(ReadOnlyMemory<byte>.Empty, remaining, timestamp);
-                    if (!utf8 && !cancellation.IsCancellationRequested)
-                        await terminal.WriteAsync(remaining, false, timestamp, cancellation);
-                }
-                finally { outputGate.Release(); }
+                batch.Add(new LoggedOutput([], remaining, CurrentTimestamp()));
+                await PublishAsync();
             }
         }
     }
 
     private static string CurrentTimestamp() => DateTime.Now.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture);
 
-    private async Task AppendLogAsync(ReadOnlyMemory<byte> bytes, string text, string timestamp)
+    private async Task AppendLogAsync(IReadOnlyList<LoggedOutput> batch)
     {
-        try { await log.AppendAsync(bytes, text, ShowTimestamps ? timestamp : null); }
+        try { await log.AppendBatchAsync(batch, ShowTimestamps); }
         catch (Exception ex)
         {
             try { await log.StopAsync(); }
-            catch (IOException) { }
+            catch (Exception) { }
             Update("日志写入失败 · " + ex.Message);
         }
     }
 
-    private async Task WriteInputAsync(ITerminalTransport transport, ChannelReader<byte[]> input, CancellationToken cancellation)
+    private async Task WriteInputAsync(ITerminalTransport transport, ChannelReader<InputChunk> input, CancellationToken cancellation)
     {
-        (uint Cols, uint Rows) previous = (0, 0);
+        TerminalSize? previous = null;
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(40));
         var tick = timer.WaitForNextTickAsync(cancellation).AsTask();
         var available = input.WaitToReadAsync(cancellation).AsTask();
@@ -229,11 +292,14 @@ internal sealed class TerminalSession : IWorkspacePage
             if (finished == available)
             {
                 if (!await available.ConfigureAwait(false)) break;
-                while (input.TryRead(out var bytes))
+                for (int index = 0; index < 32 && input.TryRead(out var chunk); index++)
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    if (transport is SerialTransport serial) serial.Write(bytes);
-                    else await transport.Stream.WriteAsync(bytes.AsMemory(), cancellation).ConfigureAwait(false);
+                    if (transport is SerialTransport serial) serial.Write(chunk.Bytes);
+                    else await transport.Stream.WriteAsync(chunk.Bytes, cancellation).ConfigureAwait(false);
+                    if (chunk.Echo is { } echo)
+                        await terminal.View.Dispatcher.InvokeAsync(() => EchoInputAsync(echo, cancellation)).Task.Unwrap()
+                            .ConfigureAwait(false);
                 }
                 if (transport is SshTransport)
                     await transport.Stream.FlushAsync(cancellation).ConfigureAwait(false);
@@ -242,7 +308,7 @@ internal sealed class TerminalSession : IWorkspacePage
             if (tick.IsCompleted)
             {
                 if (!await tick.ConfigureAwait(false)) break;
-                var current = size;
+                var current = Volatile.Read(ref size);
                 if (current != previous)
                 {
                     transport.Resize(current.Cols, current.Rows);
@@ -259,13 +325,10 @@ internal sealed class TerminalSession : IWorkspacePage
         if (!binary && Profile.Kind == ConnectionKind.Serial && value == "\r")
             value = Profile.Enter switch { SerialEnter.LF => "\n", SerialEnter.CRLF => "\r\n", _ => "\r" };
         var bytes = binary ? Encoding.Latin1.GetBytes(value) : Profile.GetEncoding().GetBytes(value);
-        if (!outgoing.Writer.TryWrite(bytes))
-        {
+        string? echo = !binary && Profile.Kind == ConnectionKind.Serial && Profile.LocalEcho
+            ? (value == "\r" ? "\r\n" : value) : null;
+        if (!outgoing.Writer.TryWrite(new InputChunk(bytes, echo)))
             Update("发送队列已满，请等待后重试。");
-            return;
-        }
-        if (!binary && Profile.Kind == ConnectionKind.Serial && Profile.LocalEcho)
-            _ = EchoInputAsync(value == "\r" ? "\r\n" : value, lifetime!.Token);
     }
 
     private async Task EchoInputAsync(string text, CancellationToken cancellation)
@@ -275,8 +338,8 @@ internal sealed class TerminalSession : IWorkspacePage
         {
             if (!Online || cancellation.IsCancellationRequested) return;
             string timestamp = CurrentTimestamp();
-            await AppendLogAsync(ReadOnlyMemory<byte>.Empty, text, timestamp);
-            await terminal.WriteAsync(text, false, timestamp, cancellation);
+            await AppendLogAsync([new LoggedOutput([], text, timestamp)]);
+            await terminal.WriteAsync([new TerminalChunk(text, timestamp)]);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception ex) { Update("本地回显失败 · " + ex.Message); }
@@ -289,14 +352,24 @@ internal sealed class TerminalSession : IWorkspacePage
         try
         {
             if (!Online) return;
-            string? snapshot = SessionLog.IsText(path) ? await terminal.ReadLogSnapshotAsync(ShowTimestamps) : null;
-            if (Online) await log.StartAsync(path, snapshot);
+            await StartLogFileAsync(path, includeHistory: true);
         }
         finally
         {
             outputGate.Release();
             Changed?.Invoke();
         }
+    }
+
+    private async Task StartLogFileAsync(string path, bool includeHistory)
+    {
+        path = Path.GetFullPath(path);
+        bool text = SessionLog.IsText(path);
+        string? snapshot = text && includeHistory && (!loggedTextPaths.Contains(path) || !File.Exists(path))
+            ? await terminal.ReadLogSnapshotAsync(ShowTimestamps) : null;
+        if (includeHistory && (!Online || disposed)) return;
+        await log.StartAsync(path, snapshot);
+        if (text) loggedTextPaths.Add(path);
     }
 
     public Task<string?> GetFlushedLogPathAsync() => log.GetFlushedPathAsync();

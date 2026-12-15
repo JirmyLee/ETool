@@ -16,5 +16,7 @@ coverage/
 Thumbs.db
 Desktop.ini
 sessions.json
+sessions.json.bak
+sessions.before-restore-*.bak
 host-keys.json
 appearance.json

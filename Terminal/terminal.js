@@ -24,11 +24,14 @@ const resize = () => {
     if (element.clientWidth > 30 && element.clientHeight > 30) fit.fit();
 };
 const backdropLayer = document.getElementById("workspace-backdrop");
+let backdropImage;
 function setBackdrop(data) {
-    const visible = Boolean(data.url && data.opacity > 0);
+    if (data.url !== undefined) backdropImage = data.url;
+    const visible = Boolean(backdropImage && data.opacity > 0);
     document.body.classList.toggle("with-backdrop", visible);
     if (visible) {
-        backdropLayer.style.backgroundImage = `url("${data.url}")`;
+        if (data.url !== undefined || !backdropLayer.style.backgroundImage)
+            backdropLayer.style.backgroundImage = `url("${backdropImage}")`;
         backdropLayer.style.backgroundSize = `${data.width}px ${data.height}px`;
         backdropLayer.style.backgroundPosition = `${data.x}px ${data.y}px`;
         backdropLayer.style.opacity = data.opacity;
@@ -43,38 +46,53 @@ term.onBinary(data => send("binary", {data}));
 const terminal = document.getElementById("terminal");
 const terminalWorkspace = document.getElementById("terminal-workspace");
 const timestampGutter = document.getElementById("terminal-timestamps");
-const lineTimestamps = [];
+let lineTimestamps = [];
+let timestampOffset = 0;
+let timestampLines;
+let timestampListeners = [];
 let receivedAt;
 let timestampFrame;
 let columnSelection = false;
 
-// Markers follow their buffer lines through scrollback trimming and terminal reflow.
-function timestampIndex(row) {
-    let low = 0;
-    let high = lineTimestamps.length;
-    while (low < high) {
-        const middle = Math.floor((low + high) / 2);
-        if (lineTimestamps[middle].marker.line < row) low = middle + 1;
-        else high = middle;
-    }
-    return low;
+// xterm is pinned in package-lock.json. Subscribe once to the same buffer changes
+// used by its markers instead of attaching three listeners to every recorded line.
+function bindTimestampBuffer() {
+    const lines = term._core?._bufferService?.buffers?.normal?.lines;
+    if (lines === timestampLines) return;
+    timestampListeners.forEach(listener => listener.dispose());
+    timestampListeners = [];
+    timestampLines = lines;
+    lineTimestamps = [];
+    timestampOffset = 0;
+    if (!lines?.onTrim || !lines.onInsert || !lines.onDelete) return;
+    timestampListeners = [
+        lines.onTrim(count => {
+            timestampOffset += count;
+            if (timestampOffset >= 4096) {
+                lineTimestamps = lineTimestamps.slice(timestampOffset);
+                timestampOffset = 0;
+            }
+        }),
+        lines.onInsert(({index, amount}) => {
+            const start = timestampOffset + index;
+            if (start >= lineTimestamps.length) return;
+            const length = lineTimestamps.length;
+            lineTimestamps.length += amount;
+            lineTimestamps.copyWithin(start + amount, start, length);
+            lineTimestamps.fill(undefined, start, start + amount);
+        }),
+        lines.onDelete(({index, amount}) => lineTimestamps.splice(timestampOffset + index, amount))
+    ];
 }
+const timestampAt = row => lineTimestamps[timestampOffset + row];
 function rememberTimestamp(rowOffset) {
     const buffer = term.buffer.active;
     if (!receivedAt || buffer.type !== "normal") return;
-    const cursor = buffer.baseY + buffer.cursorY;
-    let row = cursor + rowOffset;
+    bindTimestampBuffer();
+    let row = buffer.baseY + buffer.cursorY + rowOffset;
     if (!buffer.getLine(row)?.translateToString(true)) return;
     while (row > 0 && buffer.getLine(row).isWrapped) row--;
-    const index = timestampIndex(row);
-    if (lineTimestamps[index]?.marker.line === row) return;
-    const marker = term.registerMarker(row - cursor);
-    const entry = {marker, time: receivedAt};
-    lineTimestamps.splice(index, 0, entry);
-    marker.onDispose(() => {
-        const index = lineTimestamps.indexOf(entry);
-        if (index >= 0) lineTimestamps.splice(index, 1);
-    });
+    lineTimestamps[timestampOffset + row] ??= receivedAt;
 }
 const timestampPrefix = time => `[${time}] `;
 
@@ -96,14 +114,12 @@ function selectedTerminalText() {
 
     const buffer = term.buffer.active;
     const lines = text.split("\n");
-    let index = timestampIndex(selection.start.y);
     let line = 0;
     for (let row = selection.start.y; row <= selection.end.y && line < lines.length; row++) {
         if (row !== selection.start.y && buffer.getLine(row)?.isWrapped) continue;
-        while (index < lineTimestamps.length && lineTimestamps[index].marker.line < row) index++;
-        const stamp = lineTimestamps[index];
-        if (stamp?.marker.line === row && timestampIsSelected(row, selection))
-            lines[line] = timestampPrefix(stamp.time) + lines[line];
+        const stamp = timestampAt(row);
+        if (stamp && timestampIsSelected(row, selection))
+            lines[line] = timestampPrefix(stamp) + lines[line];
         line++;
     }
     return lines.join("\n");
@@ -120,14 +136,14 @@ function redrawTimestamps() {
             const offset = top - timestampGutter.getBoundingClientRect().top;
             const start = buffer.viewportY;
             const selection = timestampSelection();
-            for (let i = timestampIndex(start); i < lineTimestamps.length; i++) {
-                const {marker, time} = lineTimestamps[i];
-                if (marker.line >= start + term.rows) break;
+            for (let row = start; row < start + term.rows; row++) {
+                const time = timestampAt(row);
+                if (!time) continue;
                 const label = document.createElement("span");
-                label.style.top = `${offset + (marker.line - start) * height}px`;
+                label.style.top = `${offset + (row - start) * height}px`;
                 label.style.lineHeight = `${height}px`;
                 label.textContent = timestampPrefix(time);
-                label.classList.toggle("selected", timestampIsSelected(marker.line, selection));
+                label.classList.toggle("selected", timestampIsSelected(row, selection));
                 entries.append(label);
             }
         }
@@ -135,6 +151,7 @@ function redrawTimestamps() {
     });
 }
 term.onLineFeed(() => rememberTimestamp(-1));
+term.onWriteParsed(bindTimestampBuffer);
 term.onScroll(redrawTimestamps);
 term.onRender(redrawTimestamps);
 term.onSelectionChange(redrawTimestamps);
@@ -194,7 +211,8 @@ function clearScreen() {
     if (searchQuery.value) searchResult.textContent = "无匹配";
     // Erase the display and scrollback without resetting the terminal modes.
     term.write("\x1b[2J\x1b[3J\x1b[H", () => {
-        for (const {marker} of lineTimestamps.slice()) marker.dispose();
+        lineTimestamps = [];
+        timestampOffset = 0;
         redrawTimestamps();
         if (!searchBar.hidden) findMatch(false, true);
     });
@@ -336,16 +354,22 @@ term.attachCustomKeyEventHandler(event => {
 bridge.addEventListener("message", ({data}) => {
     switch (data.type) {
         case "output": {
-            const text = data.binary
-                ? Uint8Array.from(atob(data.data), char => char.charCodeAt(0))
-                : data.data;
-            receivedAt = data.timestamp;
-            term.write(text, () => {
-                rememberTimestamp(0);
-                receivedAt = undefined;
-                redrawTimestamps();
-                send("written", {id: data.id});
-            });
+            let index = 0;
+            function writeNext() {
+                if (index === data.chunks.length) {
+                    receivedAt = undefined;
+                    redrawTimestamps();
+                    send("written", {id: data.id});
+                    return;
+                }
+                const chunk = data.chunks[index++];
+                receivedAt = chunk.Timestamp;
+                term.write(chunk.Text, () => {
+                    rememberTimestamp(0);
+                    writeNext();
+                });
+            }
+            writeNext();
             break;
         }
         case "timestamps":
@@ -362,7 +386,6 @@ bridge.addEventListener("message", ({data}) => {
         case "search": openSearch(); break;
         case "edit-highlights": closeMenu(); highlights.edit(); break;
         case "highlights": highlights.apply(data.rules); break;
-        case "clear": clearScreen(); break;
         case "paste": term.paste(data.data); break;
         case "settings":
             term.options.convertEol = data.convertEol;
@@ -371,19 +394,16 @@ bridge.addEventListener("message", ({data}) => {
     }
 });
 function readLogSnapshot(includeTimestamps = false) {
-    const buffer = term.buffer.active;
+    const buffer = term.buffer.normal;
     const cursorRow = buffer.baseY + buffer.cursorY;
     let last = buffer.length - 1;
     while (last > cursorRow && !buffer.getLine(last).translateToString(true)) last--;
     const parts = [];
-    let timestamp = 0;
     for (let row = 0; row <= last; row++) {
         const line = buffer.getLine(row);
         if (row > 0 && !line.isWrapped) parts.push("\r\n");
-        if (includeTimestamps && buffer.type === "normal") {
-            while (timestamp < lineTimestamps.length && lineTimestamps[timestamp].marker.line < row) timestamp++;
-            if (lineTimestamps[timestamp]?.marker.line === row) parts.push(timestampPrefix(lineTimestamps[timestamp].time));
-        }
+        const stamp = includeTimestamps && timestampAt(row);
+        if (stamp) parts.push(timestampPrefix(stamp));
         const continues = row < last && buffer.getLine(row + 1).isWrapped;
         parts.push(line.translateToString(!continues));
     }
@@ -393,6 +413,7 @@ function readLogSnapshot(includeTimestamps = false) {
 // FitAddon measures the active font when the terminal opens.
 document.fonts.load('13.333px "MyShell Mono"').catch(() => []).then(() => {
     term.open(terminal);
+    bindTimestampBuffer();
     resize();
     send("ready", {cols: term.cols, rows: term.rows});
 });

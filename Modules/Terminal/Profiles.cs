@@ -1,7 +1,7 @@
+using MyShell.Modules.Serial;
 using System.IO;
 using System.IO.Ports;
 using System.Text;
-using System.Text.Json;
 
 namespace MyShell.Modules.Terminal;
 
@@ -43,34 +43,24 @@ internal sealed record Profile
     public string Display => $"{(Kind == ConnectionKind.Ssh ? "SSH" : "串口")}  {Name}";
     public string KeyIdentity => $"[{Host.ToUpperInvariant()}]:{Port}";
     public Encoding GetEncoding() => Encoding.GetEncoding(EncodingName);
-}
 
-internal sealed class ProfileStore
-{
-    public static string DataDirectory { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyShell");
-
-    public static T Read<T>(string name, T fallback)
+    public bool IsValid()
     {
-        var path = Path.Combine(DataDirectory, name);
-        if (!File.Exists(path))
-            return fallback;
-        return JsonSerializer.Deserialize<T>(File.ReadAllText(path)) ?? fallback;
-    }
+        if (Id == Guid.Empty || !Enum.IsDefined(Kind) || string.IsNullOrWhiteSpace(EncodingName) ||
+            Name is null || AutoLog is null || (AutoLog.Length != 0 && !Path.IsPathFullyQualified(AutoLog)) ||
+            (HighlightRules?.Any(rule => rule is null || rule.Pattern is null || rule.Color is null) ?? false))
+            return false;
 
-    public static void Write<T>(string name, T value)
-    {
-        Directory.CreateDirectory(DataDirectory);
-        var path = Path.Combine(DataDirectory, name);
-        var pending = Path.Combine(DataDirectory, $"{Guid.NewGuid():N}.tmp");
-        try
-        {
-            File.WriteAllText(pending, JsonSerializer.Serialize(value, new JsonSerializerOptions { WriteIndented = true }));
-            File.Move(pending, path, overwrite: true);
-        }
-        finally
-        {
-            File.Delete(pending);
-        }
+        try { _ = GetEncoding(); }
+        catch (ArgumentException) { return false; }
+        catch (NotSupportedException) { return false; }
+
+        return Kind == ConnectionKind.Ssh
+            ? !string.IsNullOrWhiteSpace(Host) && !string.IsNullOrWhiteSpace(Username) &&
+              Port is >= 1 and <= 65535 && Enum.IsDefined(Authentication) &&
+              (Authentication != SshAuthentication.PrivateKey || !string.IsNullOrWhiteSpace(KeyPath))
+            : Device is not null && SerialDevice.Normalize(Device) is not null && Baud > 0 && DataBits is >= 5 and <= 8 &&
+              Enum.IsDefined(Parity) && Enum.IsDefined(Handshake) && Enum.IsDefined(Enter) &&
+              Enum.IsDefined(StopBits) && StopBits != StopBits.None;
     }
 }

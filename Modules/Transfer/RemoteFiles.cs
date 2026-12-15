@@ -13,6 +13,7 @@ internal sealed record RemoteEntry(string Name, string Path, bool Directory, lon
 }
 internal interface IRemoteFiles : IDisposable
 {
+    bool IsConnected { get; }
     Task<string> ChangeDirectoryAsync(string? path, CancellationToken token);
     Task<IReadOnlyList<RemoteEntry>> ListAsync(string path, CancellationToken token);
     Task DownloadAsync(RemoteEntry entry, string local, IProgress<double> progress, CancellationToken token);
@@ -24,6 +25,8 @@ internal interface IRemoteFiles : IDisposable
 
 internal sealed class SftpFiles(SftpClient client) : IRemoteFiles
 {
+    public bool IsConnected => client.IsConnected;
+
     public async Task<string> ChangeDirectoryAsync(string? path, CancellationToken token)
     {
         if (path is not null) await client.ChangeDirectoryAsync(path, token);
@@ -45,7 +48,7 @@ internal sealed class SftpFiles(SftpClient client) : IRemoteFiles
     {
         await using var file = File.Create(local);
         await client.DownloadFileAsync(entry.Path, file,
-            new Progress<DownloadFileProgressReport>(p => progress.Report(Percent(p.TotalBytesDownloaded, entry.Size))), token);
+            new TransferProgress<DownloadFileProgressReport>(p => progress.Report(Percent(p.TotalBytesDownloaded, entry.Size))), token);
     }
 
     public async Task UploadAsync(string local, string remote, IProgress<double> progress, CancellationToken token)
@@ -53,27 +56,26 @@ internal sealed class SftpFiles(SftpClient client) : IRemoteFiles
         if (await client.ExistsAsync(remote, token))
             throw new IOException("远程目标已存在。");
         await using var file = File.OpenRead(local);
-        await using var target = await client.OpenAsync(remote, FileMode.CreateNew, FileAccess.Write, token);
-        try
+        await RemoteUpload.StageAsync(remote, client.DeleteFileAsync, async pending =>
         {
-            var buffer = new byte[65536];
-            long sent = 0;
-            int count;
-            while ((count = await file.ReadAsync(buffer.AsMemory(), token)) != 0)
+            await using (var target = await client.OpenAsync(pending, FileMode.CreateNew, FileAccess.Write, token))
             {
-                await target.WriteAsync(buffer.AsMemory(0, count), token);
-                sent += count;
-                progress.Report(Percent(sent, file.Length));
+                var buffer = new byte[65536];
+                int count;
+                while ((count = await file.ReadAsync(buffer.AsMemory(), token)) != 0)
+                {
+                    await target.WriteAsync(buffer.AsMemory(0, count), token);
+                    progress.Report(Percent(file.Position, file.Length));
+                }
+                await target.FlushAsync(token);
             }
-            await target.FlushAsync(token);
-        }
-        catch
-        {
-            await target.DisposeAsync();
-            try { await client.DeleteFileAsync(remote, CancellationToken.None); }
-            catch (Exception) { }
-            throw;
-        }
+            if ((await client.GetAttributesAsync(pending, token)).Size != file.Length)
+                throw new IOException("远程文件大小与源文件不一致。");
+            token.ThrowIfCancellationRequested();
+            if (await client.ExistsAsync(remote, token))
+                throw new IOException("远程目标已存在。");
+            await client.RenameFileAsync(pending, remote, token);
+        });
     }
 
     private static double Percent(double bytes, long total) => total > 0 ? bytes * 100.0 / total : 0;
@@ -98,6 +100,7 @@ internal sealed class FtpFiles(AsyncFtpClient client) : IRemoteFiles
             DataConnectionEncryption = encrypted,
             ConnectTimeout = 15000,
             ReadTimeout = 15000,
+            DataConnectionConnectTimeout = 15000,
             DataConnectionReadTimeout = 15000
         });
         try
@@ -107,6 +110,8 @@ internal sealed class FtpFiles(AsyncFtpClient client) : IRemoteFiles
         }
         catch { client.Dispose(); throw; }
     }
+
+    public bool IsConnected => client.IsConnected;
 
     public async Task<string> ChangeDirectoryAsync(string? path, CancellationToken token)
     {
@@ -122,16 +127,33 @@ internal sealed class FtpFiles(AsyncFtpClient client) : IRemoteFiles
     public async Task DownloadAsync(RemoteEntry entry, string local, IProgress<double> progress, CancellationToken token)
     {
         var result = await client.DownloadFile(local, entry.Path, FtpLocalExists.Overwrite, FtpVerify.None,
-            new Progress<FtpProgress>(p => progress.Report(p.Progress)), token);
+            new TransferProgress<FtpProgress>(p => progress.Report(p.Progress)), token);
         if (result != FtpStatus.Success) throw new IOException("FTP 下载失败。");
     }
 
     public async Task UploadAsync(string local, string remote, IProgress<double> progress, CancellationToken token)
     {
-        var result = await client.UploadFile(local, remote, FtpRemoteExists.Skip, false, FtpVerify.None,
-            new Progress<FtpProgress>(p => progress.Report(p.Progress)), token);
-        if (result != FtpStatus.Success)
-            throw new IOException(result == FtpStatus.Skipped ? "远程目标已存在。" : "FTP 上传失败。");
+        if (await client.FileExists(remote, token))
+            throw new IOException("远程目标已存在。");
+        long expectedSize = new FileInfo(local).Length;
+        await RemoteUpload.StageAsync(remote, DeleteTemporaryAsync, async pending =>
+        {
+            var result = await client.UploadFile(local, pending, FtpRemoteExists.NoCheck, false, FtpVerify.None,
+                new TransferProgress<FtpProgress>(p => progress.Report(p.Progress)), token);
+            if (result != FtpStatus.Success) throw new IOException("FTP 上传失败。");
+            // Some FTP servers do not support SIZE. FluentFTP still checks the transfer reply.
+            long size = await client.GetFileSize(pending, -1, token);
+            if (size >= 0 && size != expectedSize)
+                throw new IOException("远程文件大小与源文件不一致。");
+            token.ThrowIfCancellationRequested();
+            if (!await client.MoveFile(pending, remote, FtpRemoteExists.Skip, token))
+                throw new IOException("无法提交上传文件，远程目标可能已存在。");
+        });
+    }
+
+    private async Task DeleteTemporaryAsync(string path, CancellationToken token)
+    {
+        if (await client.FileExists(path, token)) await client.DeleteFile(path, token);
     }
 
     public async Task CreateDirectoryAsync(string path, CancellationToken token)
@@ -149,4 +171,33 @@ internal sealed class FtpFiles(AsyncFtpClient client) : IRemoteFiles
 
     public Task DeleteFileAsync(string path, CancellationToken token) => client.DeleteFile(path, token);
     public void Dispose() => client.Dispose();
+}
+
+internal sealed class TransferProgress<T>(Action<T> report) : IProgress<T>
+{
+    public void Report(T value) => report(value);
+}
+
+internal static class RemoteUpload
+{
+    public static async Task StageAsync(string remote, Func<string, CancellationToken, Task> delete,
+        Func<string, Task> uploadAndCommit)
+    {
+        string pending = remote[..(remote.LastIndexOf('/') + 1)] + $".etool-{Guid.NewGuid():N}.part";
+        try { await uploadAndCommit(pending); }
+        catch (Exception failure)
+        {
+            try
+            {
+                using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await delete(pending, cleanup.Token);
+            }
+            catch (Renci.SshNet.Common.SftpPathNotFoundException) { }
+            catch (Exception cleanupFailure)
+            {
+                throw new IOException($"{failure.Message} · 无法清理远程临时文件 {pending} · {cleanupFailure.Message}", failure);
+            }
+            throw;
+        }
+    }
 }

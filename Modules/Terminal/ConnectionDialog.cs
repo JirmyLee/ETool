@@ -1,3 +1,4 @@
+using MyShell.Modules.Serial;
 using System.IO.Ports;
 using System.Windows;
 using System.Windows.Controls;
@@ -73,8 +74,7 @@ internal sealed class ConnectionDialog : Window
         }
         else
         {
-            var ports = SerialPort.GetPortNames().OrderBy(port =>
-                int.TryParse(port.AsSpan(3), out int number) ? number : int.MaxValue).ToArray();
+            var ports = SerialDevice.List();
             string selectedPort = profile.Device.Length == 0 && ports.Length == 1 ? ports[0] : profile.Device;
             device = Choice("串口", ports, selectedPort, editable: true);
             baud = Choice("波特率", Profile.BaudRatePresets, profile.Baud, editable: true);
@@ -167,13 +167,12 @@ internal sealed class ConnectionDialog : Window
             }
             else
             {
-                var portName = device!.Text.Trim().ToUpperInvariant();
-                if (!portName.StartsWith("COM", StringComparison.Ordinal) ||
-                    !int.TryParse(portName.AsSpan(3), System.Globalization.NumberStyles.None, null, out int serialNumber) || serialNumber <= 0)
+                string? portName = SerialDevice.Normalize(device!.Text);
+                if (portName is null)
                     throw new ArgumentException("请选择或填写串口号，例如 COM3。");
                 if (!int.TryParse(baud!.Text, out int rate) || rate <= 0)
                     throw new ArgumentException("请输入正整数波特率（bps）。");
-                profile = profile with { Device = $"COM{serialNumber}", Baud = rate, DataBits = (int)data!.SelectedItem,
+                profile = profile with { Device = portName, Baud = rate, DataBits = (int)data!.SelectedItem,
                     Parity = (Parity)parity!.SelectedItem, StopBits = (StopBits)stop!.SelectedItem,
                     Handshake = (Handshake)flow!.SelectedItem, Enter = (SerialEnter)enter!.SelectedItem,
                     LocalEcho = echo!.IsChecked == true, ConvertEol = newline!.IsChecked == true,

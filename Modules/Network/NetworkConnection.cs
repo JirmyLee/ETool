@@ -1,3 +1,4 @@
+using MyShell.Modules.Serial;
 using System.Net;
 using System.Net.Sockets;
 using System.IO;

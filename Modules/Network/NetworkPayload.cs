@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 
 namespace MyShell.Modules.Network;
@@ -42,29 +41,37 @@ internal static class NetworkPayload
 
     public static string DisplayHex(ReadOnlySpan<byte> bytes)
     {
-        var result = new StringBuilder();
-        foreach (byte value in bytes)
+        if (bytes.IsEmpty) return "";
+        return string.Create(bytes.Length * 3 - 1, bytes, static (output, data) =>
         {
-            if (result.Length > 0) result.Append(' ');
-            result.Append(value.ToString("X2", CultureInfo.InvariantCulture));
-        }
-        return result.ToString();
+            const string digits = "0123456789ABCDEF";
+            int index = 0;
+            foreach (byte value in data)
+            {
+                if (index > 0) output[index++] = ' ';
+                output[index++] = digits[value >> 4];
+                output[index++] = digits[value & 15];
+            }
+        });
     }
 
     public static void AppendText(StringBuilder result, ReadOnlySpan<char> text, NetworkFormat format)
     {
         foreach (char value in text)
         {
-            if ((char.IsControl(value) && value != '\t') || (format == NetworkFormat.Ascii && value > 127))
-                AppendEscaped(result, value);
+            if (ShouldEscape(value, format))
+                result.Append(Escape(value));
             else
                 result.Append(value);
         }
     }
 
-    private static void AppendEscaped(StringBuilder result, char value) => result.Append(value switch
+    public static bool ShouldEscape(char value, NetworkFormat format) =>
+        (char.IsControl(value) && value != '\t') || (format == NetworkFormat.Ascii && value > 127);
+
+    public static string Escape(char value) => value switch
     {
         '\r' => @"\r", '\n' => @"\n", '\t' => @"\t", '\\' => @"\\",
         _ => value <= 255 ? $"\\x{(int)value:X2}" : $"\\u{(int)value:X4}"
-    });
+    };
 }
